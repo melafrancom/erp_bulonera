@@ -696,4 +696,4 @@ sudo stat -c "%a" /root/.backup_vault_key
 ---
 
 *Este documento debe ser auditado periódicamente y es mantenido por el **Auditor de Producción e Infraestructura**.*
-*Última actualización: Septiembre 2026 (Hardening Perimetral SSH Ed25519/Root-disabled + Fail2ban + UFW + OLS + Backups AES-256 + MariaDB Localhost/Docker-only)*
+*Última actualización: Octubre 2026 (Hardening Perimetral SSH Ed25519/Root-disabled + Fail2ban + UFW + Hostinger FW + OLS Drop + Backups AES-256 + MariaDB Localhost/Docker-only + OS Patched)*

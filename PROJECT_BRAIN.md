@@ -633,7 +633,7 @@ Estructura de documentación distribuida por módulos para entender el **por qu�
 | `tech-lead-advisor` | Debate de arquitectura o decisiones de diseño |
 | `prompt-engineering` | Automatización de roles y prompts XML |
 | `verification-before-completion` | Antes de declarar cualquier tarea terminada |
-| `skill-creator` | Crear una nueva skill para el proyecto |
+| `skill-creator` | Crear, convertir, revisar o actualizar skills para el proyecto |
 | `feature-rollout` | Al terminar de escribir el código de una nueva feature |
 | `cybersecurity-audit` | Auditoría de ciberseguridad: código, infra Docker, PKI AFIP, deploy pipeline |
 
