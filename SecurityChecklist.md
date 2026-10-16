@@ -2,6 +2,11 @@
 
 > Documento central de referencia para la seguridad, diagnóstico, mantenimiento y operación del servidor de producción (VPS Hostinger Ubuntu 24.04).
 > Para detalles del código fuente de cada script, ver [docs/infra/script_creados.md](docs/infra/script_creados.md).
+> La topología general está en [PROJECT_BRAIN.md](PROJECT_BRAIN.md); para despliegues, seguir [PRODUCTION_DEPLOY_STEPS.md](PRODUCTION_DEPLOY_STEPS.md). Una auditoría formal de AppSec/InfraSec se realiza bajo demanda mediante [.agents/skills/cybersecurity-audit/SKILL.md](.agents/skills/cybersecurity-audit/SKILL.md).
+
+> **Alcance y autorización:** Este runbook describe la línea base esperada; no confirma por sí solo el estado actual del VPS. Verifica primero el estado real con comandos de lectura. Los comandos que reinician servicios, modifican firewall/SSH, aplican migraciones, alteran Redis o restauran una base de datos son operaciones de producción: ejecútalos solo con autorización explícita y siguiendo el procedimiento de despliegue/rollback. No pegues ni imprimas secretos, `.env`, contraseñas, tokens, claves privadas o certificados AFIP/ARCA en el chat, logs o capturas.
+
+**Clave de lectura:** los ejemplos de inspección son de solo lectura salvo que se indique lo contrario. Las operaciones marcadas **⚠️ Cambio** modifican el servidor; **🛑 Destructivo** pueden borrar o sobrescribir datos.
 
 ---
 
@@ -21,7 +26,7 @@
 12. [SSL/TLS y Headers de Seguridad](#-12-ssltls-y-headers-de-seguridad)
 13. [Sistema de Archivos y Permisos](#-13-sistema-de-archivos-y-permisos)
 14. [Scripts de Infraestructura (Referencia Rápida)](#-14-scripts-de-infraestructura-referencia-rápida)
-15. [Checklist de Auditoría Periódica](#-15-checklist-de-auditoría-periódica)
+15. [Revisión Periódica de Operación y Controles](#-15-revisión-periódica-de-operación-y-controles)
 
 ---
 
@@ -83,7 +88,7 @@ docker compose -f /var/www/erp/src/docker-compose.production.yml ps
 | Contenedor | Función | Puerto Interno | Healthcheck |
 |---|---|---|---|
 | `erp_web` | Django + uWSGI | `127.0.0.1:8002` | `curl localhost:8000` |
-| `erp_redis` | Caché + Broker Celery | `6379` (solo red Docker) | `redis-cli ping` |
+| `erp_redis` | Caché + Broker Celery | `6379` (solo red Docker) | Healthcheck Compose autenticado |
 | `erp_celery_worker` | Ejecuta tareas asíncronas | — | — |
 | `erp_celery_beat` | Scheduler de tareas programadas | — | — |
 | `erp_flower` | Monitor visual de Celery | `5555` | — |
@@ -104,19 +109,19 @@ docker compose -f /var/www/erp/src/docker-compose.production.yml restart celery_
 # Healthchecks individuales
 docker inspect -f '{{.Name}}: {{.State.Health.Status}}' erp_web erp_redis
 
-# Chequeo completo de Django
+# Chequeo de solo lectura de Django
 docker exec erp_web python manage.py check
 
-# Shell de Django interactivo
+# ⚠️ Cambio: shell interactiva con acceso a datos de producción; requiere autorización
 docker exec -it erp_web python manage.py shell
 
 # Ver estado de migraciones
 docker exec erp_web python manage.py showmigrations
 
-# Aplicar migraciones en producción
+# ⚠️ Cambio: aplicar migraciones en producción solo dentro de un despliegue autorizado
 docker compose -f /var/www/erp/src/docker-compose.production.yml run --rm web python manage.py migrate --no-input
 
-# Collectstatic manual
+# ⚠️ Cambio: modifica los estáticos publicados; preferir el flujo de despliegue autorizado
 docker compose -f /var/www/erp/src/docker-compose.production.yml run --rm web python manage.py collectstatic --no-input
 ```
 
@@ -124,7 +129,7 @@ docker compose -f /var/www/erp/src/docker-compose.production.yml run --rm web py
 
 ## 📝 3. Logs y Diagnóstico de Errores
 
-Los logs del ERP **se persisten en el host** (el stdout de Docker está silenciado para optimizar CPU/RAM).
+Los logs de Django, uWSGI y Celery se persisten en el host mediante los volúmenes definidos en `docker-compose.production.yml`. Redis no tiene un volumen de logs de aplicación equivalente en esta configuración; consultar su salida mediante Docker.
 
 ### Ubicación de los logs
 
@@ -153,7 +158,7 @@ tail -f /var/www/erp/logs/celery_beat.log
 # Ver las últimas 40 líneas de un log (sin follow)
 tail -n 40 /var/www/erp/logs/celery_worker.log
 
-# Logs de Redis a nivel Docker (no persistidos en host)
+# Logs de Redis desde Docker
 docker compose -f /var/www/erp/src/docker-compose.production.yml logs --tail=40 redis
 ```
 
@@ -193,27 +198,13 @@ sudo grep UFW /var/log/syslog | tail -20
 
 ## 🔴 4. Redis (Caché y Broker Celery)
 
-Redis funciona dentro de la red Docker con autenticación obligatoria (`requirepass`).
+Redis funciona dentro de la red Docker con autenticación obligatoria (`requirepass`), configurada por Compose desde `REDIS_PASSWORD`. No uses `redis-cli -a <contraseña>`: el argumento puede quedar expuesto en historial o listado de procesos. Usa únicamente el mecanismo de entrega segura de secretos aprobado para el VPS; nunca copies el valor de la contraseña al chat.
 
 ### Verificaciones básicas
 
-```bash
-# Ping con autenticación (la contraseña está en el .env del servidor)
-docker exec erp_redis redis-cli --no-auth-warning -a "$REDIS_PASSWORD" ping
-# Resultado esperado: PONG
+El healthcheck del servicio Compose ejecuta un `PING` autenticado. Para otras consultas administrativas autenticadas, sigue el procedimiento seguro de inyección de secretos del VPS; no pongas la contraseña en la línea de comandos.
 
-# Ver información general de Redis
-docker exec erp_redis redis-cli --no-auth-warning -a "$REDIS_PASSWORD" info server
-
-# Ver uso de memoria
-docker exec erp_redis redis-cli --no-auth-warning -a "$REDIS_PASSWORD" info memory
-
-# Ver claves almacenadas en caché
-docker exec erp_redis redis-cli --no-auth-warning -a "$REDIS_PASSWORD" dbsize
-
-# Limpiar toda la caché (¡CUIDADO! Esto borra toda la caché de Django)
-docker exec erp_redis redis-cli --no-auth-warning -a "$REDIS_PASSWORD" flushall
-```
+> 🛑 **No ejecutar `FLUSHALL` como diagnóstico o limpieza de caché.** Redis sirve tanto caché como broker de Celery; `FLUSHALL` puede borrar datos de todos los DB lógicos, incluidas colas de tareas pendientes.
 
 ### Diagnóstico de problemas de Redis
 
@@ -221,12 +212,13 @@ docker exec erp_redis redis-cli --no-auth-warning -a "$REDIS_PASSWORD" flushall
 # Verificar que Celery puede conectarse a Redis
 docker exec erp_celery_worker celery -A erp_crm_bulonera inspect ping
 
-# Ver clientes conectados (debe haber al menos web, celery_worker, celery_beat)
-docker exec erp_redis redis-cli --no-auth-warning -a "$REDIS_PASSWORD" client list
-
-# Ver si hay mensajes pendientes en la cola de Celery
-docker exec erp_redis redis-cli --no-auth-warning -a "$REDIS_PASSWORD" llen celery
+# Ver tareas activas, reservadas o programadas en los workers
+docker exec erp_celery_worker celery -A erp_crm_bulonera inspect active
+docker exec erp_celery_worker celery -A erp_crm_bulonera inspect reserved
+docker exec erp_celery_worker celery -A erp_crm_bulonera inspect scheduled
 ```
+
+Las colas configuradas en producción son `default`, `sales`, `notifications`, `afip` y `heavy`; no asumir una clave Redis literal llamada `celery`.
 
 ---
 
@@ -246,8 +238,8 @@ docker exec erp_celery_worker celery -A erp_crm_bulonera inspect registered
 # Ver tareas programadas (scheduled)
 docker exec erp_celery_worker celery -A erp_crm_bulonera inspect scheduled
 
-# Monitor visual (Flower) — solo accesible desde localhost o con túnel SSH
-# URL: http://127.0.0.1:5555 (después de sudo ols-open o túnel SSH)
+# Monitor visual (Flower) — solo accesible desde localhost o mediante túnel SSH
+# URL: http://127.0.0.1:5555 (tras establecer túnel SSH: ssh -L 5555:127.0.0.1:5555 adminbuloneraalvear@erp.buloneraalvear.online)
 ```
 
 ### Reinicio de Workers
@@ -313,7 +305,7 @@ sudo mysql -e "SELECT table_name,
 
 ## 🔐 7. Backups Cifrados (AES-256)
 
-Los backups se cifran con **AES-256-CBC + PBKDF2** (100.000 iteraciones) y se verifican con checksums **SHA-256**. Los archivos temporales sin cifrar se destruyen con `shred`.
+El script usa **AES-256-CBC + PBKDF2** (100.000 iteraciones) y genera un checksum **SHA-256** del archivo cifrado. El checksum detecta cambios respecto de una suma confiable, pero no es una firma ni un MAC: no autentica el origen si el archivo y su checksum se reemplazan juntos. `shred` intenta sobrescribir el temporal sin cifrar; no garantiza borrado físico en SSD, almacenamiento copy-on-write o snapshots.
 
 > 📖 **Código fuente completo del script:** [docs/infra/script_creados.md → Sección 1](docs/infra/script_creados.md)
 
@@ -325,7 +317,9 @@ Los backups se cifran con **AES-256-CBC + PBKDF2** (100.000 iteraciones) y se ve
 | **Clave de cifrado** | `/root/.backup_vault_key` | Clave maestra AES-256 (permisos `0400`, solo root) |
 | **Backups cifrados** | `/var/backups/databases/<DB>/` | Archivos `.sql.gz.enc` + `.sha256` |
 
-### Ejecutar backup bajo demanda
+### Generar un backup bajo demanda
+
+⚠️ Esta operación lee las bases de datos de producción y crea archivos en `/var/backups`; requiere autorización y espacio disponible.
 
 ```bash
 sudo ~/backup_databases.sh
@@ -339,7 +333,9 @@ sha256sum -c $(ls -t *.sha256 | head -1)
 # Resultado esperado: OK
 ```
 
-### Restaurar un backup (procedimiento completo)
+### Restaurar un backup (procedimiento de alto riesgo)
+
+> 🛑 La restauración sobrescribe datos de producción. No la ejecutes como verificación rutinaria. Requiere autorización explícita, confirmar base y archivo objetivo, validar checksum, respaldar el estado actual y acordar ventana de mantenimiento. Usa una ubicación temporal accesible solo por root y elimina el SQL descifrado al terminar. El ejemplo siguiente ilustra el orden de pasos; debe adaptarse al procedimiento aprobado del servidor.
 
 ```bash
 # 1. Listar backups disponibles
@@ -348,24 +344,29 @@ ls -lh /var/backups/databases/erp_db/*.enc
 # 2. Verificar integridad SHA-256
 sha256sum -c /var/backups/databases/erp_db/*.sha256
 
-# 3. Descifrar el más reciente a un archivo temporal
-LATEST_ENC=$(ls -t /var/backups/databases/erp_db/*.enc | head -1)
-sudo openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 \
-    -in "$LATEST_ENC" \
-    -out /tmp/restore.sql.gz \
-    -pass file:/root/.backup_vault_key
+# 3. Preparar carpeta temporal privada (solo root)
+sudo install -d -m 700 /root/erp-restore
+
+# Seleccionar y confirmar manualmente el archivo exacto verificado; no elegirlo a ciegas por fecha
+LATEST_ENC="/var/backups/databases/erp_db/erp_db_YYYYMMDD_HHMMSS.sql.gz.enc"
+# Descifrar el archivo elegido; no usar /tmp para el dump sin cifrar
+sudo sh -c 'umask 077; openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 \
+    -in "$1" \
+    -out /root/erp-restore/restore.sql.gz \
+    -pass file:/root/.backup_vault_key' sh "$LATEST_ENC"
 
 # 4. Verificar integridad del gzip
-gzip -t /tmp/restore.sql.gz && echo "✓ Archivo íntegro"
+sudo gzip -t /root/erp-restore/restore.sql.gz && echo "✓ Archivo íntegro"
 
 # 5. Descomprimir
-gunzip /tmp/restore.sql.gz
+sudo gunzip /root/erp-restore/restore.sql.gz
 
-# 6. Restaurar en MariaDB (¡CUIDADO! Esto sobreescribe la BD)
-sudo mysql erp_db < /tmp/restore.sql
+# 6. 🛑 Restaurar en MariaDB (sobrescribe la BD objetivo)
+sudo sh -c 'mysql erp_db < /root/erp-restore/restore.sql'
 
-# 7. Limpiar archivo temporal
-sudo rm -f /tmp/restore.sql
+# 7. 🛑 Intentar eliminar el SQL temporal tras verificar la restauración
+sudo shred -u /root/erp-restore/restore.sql
+sudo rmdir /root/erp-restore
 ```
 
 ### Ver y limpiar backups antiguos
@@ -378,9 +379,11 @@ ls -lh /var/backups/databases/buloneraalvearDB/
 # Espacio total usado por backups
 du -sh /var/backups/databases/
 
-# Limpiar archivos vacíos o corruptos (0 bytes)
-find /var/backups/databases/ -type f -size 0 -delete
+# Localizar archivos vacíos para revisión manual (no borra nada)
+find /var/backups/databases/ -type f -size 0 -print
 ```
+
+No borres backups automáticamente por tamaño cero sin inspeccionar el archivo, su checksum y la política de retención.
 
 ---
 
@@ -407,8 +410,8 @@ sudo ufw status verbose
 |---|---|---|---|
 | `22` | TCP | `LIMIT` (rate-limited) | SSH (solo llaves públicas) |
 | `80` | TCP | `ALLOW` | HTTP (redirige a HTTPS) |
-| `443` | TCP | `ALLOW` | HTTPS (OpenLiteSpeed + TLS 1.3) |
-| `3306` | TCP | `ALLOW` solo desde `172.16.0.0/12` | MariaDB (solo red Docker) |
+| `443` | TCP | `ALLOW` | HTTPS terminado en OpenLiteSpeed; verificar la versión TLS negociada en el endpoint vigente. |
+| `3306` | TCP | No expuesto a WAN; limitado por bind address y regla de red Docker vigente | MariaDB nativo del host; confirmar CIDR y regla efectivos con `ss` y `ufw status`. |
 | `7080` | — | **BLOQUEADO por defecto** | OLS Admin (se abre bajo demanda con `ols-open`) |
 
 ### Ver qué puertos están escuchando realmente
@@ -420,7 +423,8 @@ sudo ss -tulpn | grep -E ':(22|80|443|7080|3306|6379|8002)'
 ### Gestión de reglas
 
 ```bash
-# Agregar una regla
+# ⚠️ Cambio: una regla incorrecta puede exponer servicios o cortar el acceso SSH.
+# No uses reglas genéricas sin confirmar origen, destino y acceso de recuperación.
 sudo ufw allow 443/tcp comment "HTTPS"
 
 # Eliminar una regla por número
@@ -461,8 +465,8 @@ sudo fail2ban-client status django-erp
 # Ver IPs actualmente baneadas en una jail
 sudo fail2ban-client status sshd | grep "Banned IP"
 
-# Desbanear una IP específica
-sudo fail2ban-client set sshd unbanip 123.456.789.000
+# Desbanear una IP confirmada como legítima (reemplazar por la IP real verificada)
+sudo fail2ban-client set sshd unbanip 203.0.113.10
 
 # Ver el log de Fail2ban (baneos y desbaneos)
 sudo tail -n 30 /var/log/fail2ban.log
@@ -475,7 +479,7 @@ sudo systemctl restart fail2ban
 
 ## 🌐 10. OpenLiteSpeed Admin (`ols-open` / `ols-close`)
 
-La consola web de OpenLiteSpeed (`:7080`) está **cerrada por defecto** en el firewall. Para administrarla visualmente, existen dos métodos:
+La consola web de OpenLiteSpeed (`:7080`) está **cerrada por defecto** en el firewall. Se recomienda el túnel SSH, que no abre el puerto a Internet. `ols-open` modifica UFW y expone temporalmente el panel; úsalo solo si el túnel no es viable, con autorización y verificando el cierre posterior.
 
 > 📖 **Código fuente completo de los scripts:** [docs/infra/script_creados.md → Sección 5](docs/infra/script_creados.md)
 
@@ -498,7 +502,7 @@ sudo ufw status | grep 7080 || echo "✅ Puerto 7080 bloqueado"
 Una vez abierto, accedés desde tu navegador a:
 `https://212.85.12.132:7080`
 
-### Método B: Túnel SSH (Más seguro, no abre el puerto)
+### Método B: Túnel SSH (recomendado; no abre el puerto)
 
 ```bash
 # Desde tu PC (PowerShell o terminal):
@@ -509,10 +513,7 @@ ssh -L 7080:127.0.0.1:7080 adminbuloneraalvear@erp.buloneraalvear.online
 
 ### Credenciales de OLS Admin
 
-```bash
-# Ver la contraseña del panel de OLS
-sudo cat /home/ubuntu/.litespeed_password
-```
+Obtén la credencial desde el gestor de secretos aprobado. No la imprimas con `cat`, no la copies a logs/chat y rótala mediante el procedimiento administrativo si se sospecha exposición.
 
 ---
 
@@ -535,7 +536,7 @@ sudo cat /home/ubuntu/.litespeed_password
 # Ver qué directiva ganó (la efectiva)
 sudo sshd -T | grep -iE 'passwordauthentication|pubkeyauthentication|permitrootlogin'
 
-# Ver archivos de configuración (se leen en orden alfabético, el primero gana)
+# Inspeccionar archivos incluidos; confirmar siempre el resultado efectivo con `sshd -T`
 ls -la /etc/ssh/sshd_config.d/
 
 # Ver llaves autorizadas
@@ -552,8 +553,10 @@ echo "ssh-ed25519 AAAA...NuevaLlave... nombre@dispositivo" >> ~/.ssh/authorized_
 nano ~/.ssh/authorized_keys
 # Borrar la línea correspondiente y guardar (Ctrl+O, Enter, Ctrl+X)
 
-# Reiniciar SSH después de cambios
+# ⚠️ Cambio: validar sintaxis y conservar la sesión actual para evitar perder acceso.
+sudo sshd -t
 sudo systemctl restart ssh
+# Abre una segunda sesión SSH y verifica el acceso antes de cerrar la actual.
 ```
 
 ---
@@ -573,7 +576,7 @@ curl -I https://erp.buloneraalvear.online/ | grep -E -i "X-Frame|Content-Type-Op
 curl -I https://erp.buloneraalvear.online/.env | grep "403\|404"
 # Resultado esperado: 403 Forbidden o 404 Not Found
 
-# Verificar la versión de TLS soportada
+# Ver la versión TLS negociada en esta conexión (no enumera todas las versiones admitidas)
 curl -vvv https://erp.buloneraalvear.online/ 2>&1 | grep "TLS\|SSL"
 ```
 
@@ -626,11 +629,11 @@ Todos los scripts están documentados en detalle con su código fuente completo 
 
 ---
 
-## ✅ 15. Checklist de Auditoría Periódica
+## ✅ 15. Revisión Periódica de Operación y Controles
 
-Ejecutar estos comandos periódicamente (semanal o quincenal) para verificar la salud del sistema:
+Ejecutar estas comprobaciones de solo lectura periódicamente (semanal o quincenal). Esta lista operativa no sustituye una auditoría formal de ciberseguridad ni verifica por sí sola el estado real de cada control.
 
-### Salud General
+### Salud General (lecturas salvo donde se indique)
 
 ```bash
 # 1. Estado de contenedores Docker
@@ -642,8 +645,8 @@ docker inspect -f '{{.Name}}: {{.State.Health.Status}}' erp_web erp_redis
 # 3. Chequeo de Django
 docker exec erp_web python manage.py check
 
-# 4. Migraciones al día
-docker exec erp_web python manage.py showmigrations | grep "[ ]" && echo "⚠️ Pendientes!" || echo "✅ OK"
+# 4. Mostrar migraciones pendientes (salida vacía significa que no se encontraron)
+docker exec erp_web python manage.py showmigrations | grep -E '^\[ \]' || true
 
 # 5. Estado rápido del sistema
 sudo ~/erp_status.sh
@@ -676,24 +679,22 @@ sudo tail -n 20 /var/log/fail2ban.log | grep Ban
 ### Integridad de Datos
 
 ```bash
-# 11. Ejecutar backup de prueba
-sudo ~/backup_databases.sh
-
-# 12. Verificar integridad del último backup cifrado
+# 11. Verificar integridad del último backup cifrado
 cd /var/backups/databases/erp_db/ && sha256sum -c $(ls -t *.sha256 | head -1)
 
-# 13. Espacio en disco
+# 12. Espacio en disco
 df -h /
 
-# 14. Espacio de backups
+# 13. Espacio de backups
 du -sh /var/backups/databases/
 
-# 15. Permisos del .env y la vault key
+# 14. Permisos del .env y la vault key
 stat -c "%a" /var/www/erp/src/.env
 sudo stat -c "%a" /root/.backup_vault_key
 ```
 
+La revisión periódica comprueba el backup existente; no genera uno nuevo automáticamente. Para un backup bajo demanda, usa la sección 7 y el procedimiento autorizado.
+
 ---
 
-*Este documento debe ser auditado periódicamente y es mantenido por el **Auditor de Producción e Infraestructura**.*
-*Última actualización: Octubre 2026 (Hardening Perimetral SSH Ed25519/Root-disabled + Fail2ban + UFW + Hostinger FW + OLS Drop + Backups AES-256 + MariaDB Localhost/Docker-only + OS Patched)*
+*Última revisión documental: Octubre 2026. Las configuraciones del VPS deben comprobarse en el servidor; esta fecha no certifica el estado actual del host.*
