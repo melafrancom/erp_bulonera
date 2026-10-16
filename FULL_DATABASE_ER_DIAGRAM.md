@@ -1,604 +1,328 @@
+# Diagrama Entidad–Relación — BULONERA ERP
+
+> Vista a nivel de modelos Django contrastada con el código del repositorio el 16 de octubre de 2026. **No es una introspección de la base productiva**: las migraciones y el esquema desplegado pueden diferir. La arquitectura, alcance y convenciones se explican en [`DATABASE_ARCHITECTURE.md`](DATABASE_ARCHITECTURE.md); la topología vigente está en [`PROJECT_BRAIN.md`](PROJECT_BRAIN.md).
+
+El diagrama incluye los modelos concretos de las apps del ERP, las asociaciones declaradas en esos modelos y las tablas externas de autenticación/contenido de Django que aparecen en relaciones. Los atributos son una selección de lectura, no un inventario exhaustivo de columnas. Se omiten los campos heredados de `BaseModel` (timestamps, autoría y soft-delete) para no saturar el diagrama. Los secretos y datos almacenados en ellos no se representan.
+
 ```mermaid
 erDiagram
     User {
-        ForeignKey logentry
-        ForeignKey outstandingtoken
-        ForeignKey user_created_by
-        ForeignKey user_updated_by
-        ForeignKey user_deleted_by
-        ForeignKey userlog_created_by
-        ForeignKey userlog_updated_by
-        ForeignKey userlog_deleted_by
-        ForeignKey logs
-        ForeignKey registrationrequest_created_by
-        ForeignKey registrationrequest_updated_by
-        ForeignKey registrationrequest_deleted_by
-        ForeignKey reviewed_requests
-        ForeignKey emaillog_created_by
-        ForeignKey emaillog_updated_by
-        ForeignKey emaillog_deleted_by
-        ForeignKey audit_logs
-        ForeignKey customersegment_created_by
-        ForeignKey customersegment_updated_by
-        ForeignKey customersegment_deleted_by
-        ForeignKey customer_created_by
-        ForeignKey customer_updated_by
-        ForeignKey customer_deleted_by
-        ForeignKey customernote_created_by
-        ForeignKey customernote_updated_by
-        ForeignKey customernote_deleted_by
-        ForeignKey quote_created_by
-        ForeignKey quote_updated_by
-        ForeignKey quote_deleted_by
-        ForeignKey quoteitem_created_by
-        ForeignKey quoteitem_updated_by
-        ForeignKey quoteitem_deleted_by
-        ForeignKey sale_updated_by
-        ForeignKey sale_deleted_by
-        ForeignKey created_sales
-        ForeignKey stock_reservations
-        ForeignKey saleitem_created_by
-        ForeignKey saleitem_updated_by
-        ForeignKey saleitem_deleted_by
-        ForeignKey quoteconversion_created_by
-        ForeignKey quoteconversion_updated_by
-        ForeignKey quoteconversion_deleted_by
-        ForeignKey quoteconversion
-        ForeignKey category_created_by
-        ForeignKey category_updated_by
-        ForeignKey category_deleted_by
-        ForeignKey subcategory_created_by
-        ForeignKey subcategory_updated_by
-        ForeignKey subcategory_deleted_by
-        ForeignKey product_created_by
-        ForeignKey product_updated_by
-        ForeignKey product_deleted_by
-        ForeignKey pricelist_created_by
-        ForeignKey pricelist_updated_by
-        ForeignKey pricelist_deleted_by
-        ForeignKey productimage_created_by
-        ForeignKey productimage_updated_by
-        ForeignKey productimage_deleted_by
-        ForeignKey stockmovement_created_by
-        ForeignKey stockmovement_updated_by
-        ForeignKey stockmovement_deleted_by
-        ForeignKey stockcount_created_by
-        ForeignKey stockcount_updated_by
-        ForeignKey stockcount_deleted_by
-        ForeignKey stock_counts
-        ForeignKey stockcountitem_created_by
-        ForeignKey stockcountitem_updated_by
-        ForeignKey stockcountitem_deleted_by
-        ForeignKey payment_created_by
-        ForeignKey payment_updated_by
-        ForeignKey payment_deleted_by
-        ForeignKey paymentallocation_created_by
-        ForeignKey paymentallocation_updated_by
-        ForeignKey paymentallocation_deleted_by
-        ForeignKey invoice_created_by
-        ForeignKey invoice_updated_by
-        ForeignKey invoice_deleted_by
-        ForeignKey facturas_emitidas
-        ForeignKey invoiceitem_created_by
-        ForeignKey invoiceitem_updated_by
-        ForeignKey invoiceitem_deleted_by
-        ForeignKey suppliertag_created_by
-        ForeignKey suppliertag_updated_by
-        ForeignKey suppliertag_deleted_by
-        ForeignKey supplier_created_by
-        ForeignKey supplier_updated_by
-        ForeignKey supplier_deleted_by
-        ForeignKey expensecategory_created_by
-        ForeignKey expensecategory_updated_by
-        ForeignKey expensecategory_deleted_by
-        ForeignKey expense_created_by
-        ForeignKey expense_updated_by
-        ForeignKey expense_deleted_by
-        CharField password
-        DateTimeField last_login
-        BooleanField is_superuser
-        CharField username
-        CharField first_name
-        CharField last_name
-        BooleanField is_staff
-        DateTimeField date_joined
-        CharField email
-        BooleanField password_change_required
-        CharField role
-        DateTimeField last_access
-        BooleanField can_manage_users
-        BooleanField can_manage_products
-        BooleanField can_manage_customers
-        BooleanField can_manage_sales
-        BooleanField can_manage_quotes
-        BooleanField can_manage_inventory
-        BooleanField can_manage_payments
-        BooleanField can_manage_bills
-        BooleanField can_manage_suppliers
-        BooleanField can_view_reports
+        int id PK
+        string username
+        string role
+        boolean is_active
+    }
+    Group {
+        int id PK
+        string name
+    }
+    Permission {
+        int id PK
+        string codename
+    }
+    ContentType {
+        int id PK
+        string app_label
+        string model
     }
     UserLog {
-        CharField action
-        TextField details
+        int id PK
+        string action
+        text details
     }
     RegistrationRequest {
-        CharField username
-        CharField email
-        CharField first_name
-        CharField last_name
-        CharField phone
-        CharField status
-        TextField reason
-        DateTimeField reviewed_at
-        TextField rejection_reason
-        CharField requested_role
+        int id PK
+        string username
+        string status
+        string requested_role
     }
     EmailLog {
-        CharField subject
-        CharField recipient
-        CharField status
-        TextField error_message
+        int id PK
+        string subject
+        string recipient
+        string status
+    }
+    UserPreference {
+        int id PK
+        boolean email_notifications
+        string theme
+        string font_size
+    }
+    Notification {
+        int id PK
+        string notification_type
+        string level
+        boolean is_read
     }
     AuditLog {
-        CharField event_type
-        DateTimeField timestamp
-        CharField object_id
-        CharField object_repr
-        JSONField changes
-        GenericIPAddressField ip_address
+        int id PK
+        string event_type
+        datetime timestamp
+        string object_id
+    }
+    Note {
+        int id PK
+        string title
+        boolean is_pinned
+    }
+    Task {
+        int id PK
+        string title
+        string priority
+        boolean completed
+    }
+    Event {
+        int id PK
+        string title
+        datetime start_date
+        boolean all_day
     }
     CustomerSegment {
-        ForeignKey customers
-        ForeignKey sales_with_segment_discount
-        CharField name
-        TextField description
-        CharField color
-        DecimalField discount_percentage
-    }
-    Customer {
-        ForeignKey customer_notes
-        ForeignKey quotes
-        ForeignKey sales
-        ForeignKey payments
-        ForeignKey facturas
-        CharField customer_type
-        CharField business_name
-        CharField trade_name
-        CharField cuit_cuil
-        CharField tax_condition
-        CharField email
-        CharField phone
-        CharField mobile
-        CharField website
-        CharField contact_person
-        CharField billing_address
-        CharField billing_city
-        CharField billing_state
-        CharField billing_zip_code
-        CharField billing_country
-        IntegerField payment_term
-        DecimalField credit_limit
-        DecimalField discount_percentage
-        BooleanField allow_credit
-        TextField notes
-    }
-    CustomerNote {
-        CharField title
-        TextField content
-        BooleanField is_important
-    }
-    Quote {
-        ForeignKey items
-        UUIDField uuid
-        CharField number
-        DateField date
-        DateField valid_until
-        CharField customer_name
-        CharField customer_phone
-        CharField customer_email
-        CharField customer_cuit
-        CharField status
-        BooleanField is_printed
-        BooleanField sent_via_wa
-        BooleanField sent_via_email
-        TextField notes
-        TextField internal_notes
-        DecimalField _cached_subtotal
-        DecimalField _cached_discount
-        DecimalField _cached_tax
-        DecimalField _cached_total
-    }
-    QuoteItem {
-        DecimalField quantity
-        DecimalField unit_price
-        CharField discount_type
-        DecimalField discount_value
-        CharField discount_reason
-        DecimalField tax_percentage
-        TextField notes
-        PositiveIntegerField line_order
-        CharField calculation_mode
-        DecimalField target_total
-    }
-    Sale {
-        ForeignKey items
-        ForeignKey payment_allocations
-        ForeignKey facturas
-        ForeignKey comprobantes_arca
-        CharField number
-        DateTimeField date
-        DateTimeField confirmed_at
-        CharField customer_name
-        CharField customer_phone
-        CharField customer_email
-        CharField customer_cuit
-        CharField status
-        CharField payment_status
-        CharField fiscal_status
-        CharField payment_method
-        TextField notes
-        TextField internal_notes
-        TextField delivery_address
-        DateField delivery_date
-        DateTimeField stock_reserved_at
-        DecimalField _cached_subtotal
-        DecimalField _cached_discount
-        DecimalField _cached_tax
-        DecimalField _cached_total
-        CharField global_discount_type
-        DecimalField global_discount_value
-        CharField global_discount_reason
-        CharField sync_status
-        CharField local_id
-        PositiveIntegerField version
-        DateTimeField sync_last_attempt
-        DateTimeField sync_succeeded_at
-        PositiveIntegerField sync_attempt_count
-        TextField sync_error
-        CharField conflict_resolution
-        JSONField conflict_data
-    }
-    SaleItem {
-        DecimalField quantity
-        DecimalField unit_price
-        DecimalField unit_cost
-        CharField discount_type
-        DecimalField discount_value
-        CharField discount_reason
-        DecimalField tax_percentage
-        TextField notes
-        PositiveIntegerField line_order
-    }
-    QuoteConversion {
-        DateTimeField converted_at
-        JSONField original_quote_data
-        JSONField modifications
-    }
-    Category {
-        ForeignKey subcategories
-        ForeignKey products
-        CharField name
-        SlugField slug
-        TextField description
-        FileField image
-        IntegerField order
-    }
-    Subcategory {
-        CharField name
-        SlugField slug
-        TextField description
-        JSONField faqs
-    }
-    Product {
-        ForeignKey quoteitem
-        ForeignKey sale_items
-        ForeignKey images
-        ForeignKey stock_movements
-        ForeignKey count_items
-        CharField code
-        CharField sku
-        CharField other_codes
-        CharField name
-        SlugField slug
-        TextField description
-        DecimalField price
-        DecimalField cost
-        DecimalField tax_rate
-        CharField diameter
-        CharField length
-        CharField material
-        CharField grade
-        CharField norm
-        CharField colour
-        CharField product_type
-        CharField form
-        CharField thread_format
-        CharField origin
-        CharField brand
-        CharField barcode
-        CharField qr_code
-        CharField gtin
-        CharField mpn
-        IntegerField stock_quantity
-        IntegerField min_stock
-        BooleanField stock_control_enabled
-        CharField unit_of_sale
-        IntegerField min_sale_unit
-        DateField last_purchase_date
-        DecimalField last_purchase_price
-        FileField main_image
-        CharField condition
-        CharField meta_title
-        TextField meta_description
-        CharField meta_keywords
-        CharField google_category
-        IntegerField sold_count
+        int id PK
+        string name
+        decimal discount_percentage
     }
     PriceList {
-        CharField name
-        CharField list_type
-        DecimalField percentage
-        TextField description
-        IntegerField priority
+        int id PK
+        string name
+        string list_type
+        decimal percentage
+    }
+    Customer {
+        int id PK
+        string customer_type
+        string cuit_cuil
+        string account_modality
+        decimal credit_limit
+    }
+    CustomerNote {
+        int id PK
+        string title
+        boolean is_important
+    }
+    Quote {
+        int id PK
+        string number
+        string status
+        date valid_until
+        decimal _cached_total
+    }
+    QuoteItem {
+        int id PK
+        decimal quantity
+        decimal unit_price
+        decimal tax_percentage
+    }
+    QuoteConversion {
+        int id PK
+        datetime converted_at
+        json original_quote_data
+    }
+    Sale {
+        int id PK
+        string number
+        string status
+        string payment_status
+        string fiscal_status
+        string sync_status
+    }
+    SaleItem {
+        int id PK
+        decimal quantity
+        decimal unit_price
+        decimal unit_cost
+    }
+    Category {
+        int id PK
+        string name
+        string slug
+    }
+    Subcategory {
+        int id PK
+        string name
+        string slug
+    }
+    Product {
+        int id PK
+        string code
+        string sku
+        string name
+        decimal price
+        decimal cost
+        boolean stock_control_enabled
     }
     ProductImage {
-        FileField image
-        CharField alt_text
-        BooleanField is_main
-        IntegerField order
+        int id PK
+        string image
+        boolean is_main
+        int order
     }
     StockMovement {
-        CharField movement_type
-        PositiveIntegerField quantity
-        CharField reference
-        TextField notes
-        IntegerField previous_stock
-        IntegerField new_stock
+        int id PK
+        string movement_type
+        int quantity
+        decimal unit_cost
     }
     StockCount {
-        ForeignKey items
-        DateField count_date
-        CharField status
-        TextField notes
+        int id PK
+        date count_date
+        string status
     }
     StockCountItem {
-        IntegerField expected_quantity
-        IntegerField counted_quantity
-        TextField notes
-    }
-    Payment {
-        ForeignKey allocations
-        DecimalField amount
-        CharField method
-        CharField status
-        CharField reference
-        DateField date
-        TextField notes
-    }
-    PaymentAllocation {
-        DecimalField allocated_amount
-        TextField notes
-    }
-    Invoice {
-        ForeignKey payment_allocations
-        ForeignKey items
-        UUIDField uuid
-        CharField number
-        IntegerField tipo_comprobante
-        IntegerField punto_venta
-        IntegerField numero_secuencial
-        CharField cliente_cuit
-        CharField cliente_razon_social
-        CharField cliente_condicion_iva
-        CharField cliente_domicilio
-        DecimalField subtotal
-        DecimalField descuento_total
-        DecimalField neto_gravado
-        DecimalField monto_iva
-        DecimalField monto_no_gravado
-        DecimalField monto_exento
-        DecimalField total
-        CharField cae
-        DateField cae_vencimiento
-        CharField estado_fiscal
-        TextField observaciones_afip
-        DateField fecha_emision
-        DateField fecha_vto_pago
-        TextField observaciones
-    }
-    InvoiceItem {
-        CharField producto_nombre
-        CharField producto_codigo
-        DecimalField cantidad
-        DecimalField precio_unitario
-        DecimalField descuento
-        DecimalField subtotal
-        DecimalField alicuota_iva
-        DecimalField monto_iva
-        DecimalField total
-        PositiveIntegerField numero_linea
-    }
-    WSAAToken {
-        CharField cuit
-        CharField servicio
-        CharField ambiente
-        TextField token
-        TextField sign
-        DateTimeField generado_en
-        DateTimeField expira_en
-    }
-    ConfiguracionARCA {
-        ForeignKey comprobante
-        CharField empresa_cuit
-        CharField ambiente
-        CharField ruta_certificado
-        CharField password_certificado
-        CharField razon_social
-        CharField email_contacto
-        IntegerField punto_venta
-        BooleanField activo
-        DateTimeField creado_en
-        DateTimeField actualizado_en
-    }
-    Comprobante {
-        ForeignKey renglones
-        ForeignKey logarca
-        IntegerField tipo_compr
-        IntegerField punto_venta
-        IntegerField numero
-        DateField fecha_compr
-        IntegerField cbte_asoc_tipo
-        IntegerField cbte_asoc_pto_vta
-        IntegerField cbte_asoc_numero
-        DateField fecha_vto_pago
-        IntegerField doc_cliente_tipo
-        CharField doc_cliente
-        CharField razon_social_cliente
-        IntegerField condicion_iva_receptor
-        DecimalField monto_neto
-        DecimalField monto_iva
-        DecimalField monto_total
-        CharField cae
-        DateField fecha_vto_cae
-        CharField estado
-        JSONField respuesta_arca_json
-        TextField error_msg
-        DateTimeField creado_en
-        DateTimeField actualizado_en
-        CharField usuario_creacion
-    }
-    ComprobRenglon {
-        IntegerField numero_linea
-        CharField descripcion
-        DecimalField cantidad
-        DecimalField precio_unitario
-        DecimalField subtotal
-        DecimalField alicuota_iva
-    }
-    LogARCA {
-        CharField tipo
-        DateTimeField timestamp
-        CharField cuit
-        CharField servicio
-        TextField request_xml
-        TextField response_xml
-        IntegerField response_code
-        TextField error
+        int id PK
+        int expected_quantity
+        int counted_quantity
     }
     SupplierTag {
-        CharField name
-        SlugField slug
-        CharField color
+        int id PK
+        string name
+        string slug
     }
     Supplier {
-        ForeignKey products
-        ForeignKey expenses
-        CharField business_name
-        CharField trade_name
-        CharField cuit
-        CharField tax_condition
-        CharField email
-        CharField phone
-        CharField mobile
-        CharField website
-        CharField address
-        CharField city
-        CharField state
-        CharField zip_code
-        CharField bank_name
-        CharField cbu
-        CharField bank_alias
-        CharField contact_person
-        CharField contact_email
-        CharField contact_phone
-        IntegerField payment_term
-        IntegerField payment_day_of_month
-        DecimalField early_payment_discount
-        IntegerField delivery_days
-        TextField notes
-        DateField last_price_list_date
-        DateField last_purchase_date
-        DecimalField last_purchase_amount
-        DecimalField total_purchased
-        DecimalField current_debt
+        int id PK
+        string business_name
+        string trade_name
+        string tax_condition
+    }
+    Payment {
+        int id PK
+        decimal amount
+        string method
+        string status
+        date date
+    }
+    PaymentAllocation {
+        int id PK
+        decimal allocated_amount
+    }
+    Invoice {
+        int id PK
+        string number
+        int tipo_comprobante
+        decimal total
+        string estado_fiscal
+    }
+    InvoiceItem {
+        int id PK
+        decimal cantidad
+        decimal subtotal
+        decimal alicuota_iva
+        decimal total
+    }
+    WSAAToken {
+        int id PK
+        string cuit
+        string servicio
+        string ambiente
+        datetime expira_en
+    }
+    ConfiguracionARCA {
+        string empresa_cuit PK
+        string ambiente
+        int punto_venta
+        boolean activo
+    }
+    Comprobante {
+        int id PK
+        int tipo_compr
+        int punto_venta
+        int numero
+        string estado
+    }
+    ComprobRenglon {
+        int id PK
+        int numero_linea
+        decimal subtotal
+        decimal alicuota_iva
+    }
+    LogARCA {
+        int id PK
+        string tipo
+        datetime timestamp
+        int response_code
     }
     ExpenseCategory {
-        ForeignKey expenses
-        CharField name
-        CharField type
-        TextField description
+        int id PK
+        string name
+        string type
     }
     Expense {
-        CharField description
-        DecimalField amount_neto
-        DecimalField amount_iva
-        DecimalField amount_total
-        DateField expense_date
-        DateField payment_date
-        BooleanField is_paid
-        PositiveSmallIntegerField period_year
-        PositiveSmallIntegerField period_month
-        BooleanField is_recurring
-        CharField recurrence
-        TextField notes
+        int id PK
+        string description
+        decimal amount_total
+        date expense_date
+        date payment_date
     }
     FinancialSnapshot {
-        CharField type
-        PositiveSmallIntegerField period_year
-        PositiveSmallIntegerField period_month
-        JSONField data
-        DateTimeField generated_at
-        BooleanField is_stale
+        int id PK
+        string type
+        int period_year
+        int period_month
+        boolean is_stale
     }
-    User }o--o{ Group : "groups"
-    User }o--o{ Permission : "user_permissions"
-    UserLog }o--|| User : "user"
-    RegistrationRequest }o--|| User : "reviewed_by"
-    AuditLog }o--|| User : "user"
-    AuditLog }o--|| ContentType : "content_type"
-    Customer }o--|| CustomerSegment : "customer_segment"
-    CustomerNote }o--|| Customer : "customer"
-    Quote ||--|| Sale : "converted_sale"
-    Quote ||--|| QuoteConversion : "conversion"
-    Quote }o--|| Customer : "customer"
-    QuoteItem }o--|| Quote : "quote"
-    QuoteItem }o--|| Product : "product"
-    Sale ||--|| QuoteConversion : "source_quote_conversion"
-    Sale }o--|| Customer : "customer"
-    Sale ||--|| Quote : "quote"
-    Sale }o--|| User : "stock_reserved_by"
-    Sale }o--|| CustomerSegment : "customer_segment_discount"
-    SaleItem }o--|| Sale : "sale"
-    SaleItem }o--|| Product : "product"
-    QuoteConversion ||--|| Quote : "quote"
-    QuoteConversion ||--|| Sale : "sale"
-    QuoteConversion }o--|| User : "converted_by"
-    Subcategory }o--o{ Product : "products"
-    Subcategory }o--|| Category : "category"
-    Product }o--|| Category : "category"
-    Product }o--|| Supplier : "supplier"
-    Product }o--o{ Subcategory : "subcategories"
-    ProductImage }o--|| Product : "product"
-    StockMovement }o--|| Product : "product"
-    StockCount }o--|| User : "counted_by"
-    StockCountItem }o--|| StockCount : "stock_count"
-    StockCountItem }o--|| Product : "product"
-    Payment }o--|| Customer : "customer"
-    PaymentAllocation }o--|| Payment : "payment"
-    PaymentAllocation }o--|| Sale : "sale"
-    PaymentAllocation }o--|| Invoice : "invoice"
-    Invoice }o--|| Sale : "sale"
-    Invoice ||--|| Comprobante : "comprobante_arca"
-    Invoice }o--|| Customer : "customer"
-    Invoice }o--|| User : "emitida_por"
-    InvoiceItem }o--|| Invoice : "invoice"
-    Comprobante ||--|| Invoice : "factura"
-    Comprobante }o--|| ConfiguracionARCA : "empresa_cuit"
-    Comprobante }o--|| Sale : "sale"
-    ComprobRenglon }o--|| Comprobante : "comprobante"
-    LogARCA }o--|| Comprobante : "comprobante"
-    SupplierTag }o--o{ Supplier : "suppliers"
-    Supplier }o--o{ SupplierTag : "tags"
-    Expense }o--|| ExpenseCategory : "category"
-    Expense }o--|| Supplier : "supplier"
+
+    User }o--o{ Group : groups
+    User }o--o{ Permission : user_permissions
+    User ||--o{ UserLog : logs
+    User o|--o{ RegistrationRequest : reviews
+    User ||--o| UserPreference : preferences
+    User ||--o{ Notification : receives
+    User o|--o{ AuditLog : actor
+    ContentType o|--o{ AuditLog : generic_target_type
+    User ||--o{ Note : owns
+    User ||--o{ Task : owns
+    User ||--o{ Event : owns
+
+    CustomerSegment o|--o{ Customer : segment
+    PriceList o|--o{ Customer : assigned_list
+    Customer ||--o{ CustomerNote : notes
+    Customer o|--o{ Quote : customer
+    Customer o|--o{ Sale : customer
+    Customer o|--o{ Payment : customer
+    Customer o|--o{ Invoice : customer
+    CustomerSegment o|--o{ Quote : discount_segment
+    CustomerSegment o|--o{ Sale : discount_segment
+
+    Quote ||--o{ QuoteItem : items
+    Product ||--o{ QuoteItem : quoted_product
+    Quote o|--o| Sale : source_quote
+    Quote ||--o| QuoteConversion : conversion
+    Sale ||--o| QuoteConversion : converted_sale
+    Sale ||--o{ SaleItem : items
+    Product ||--o{ SaleItem : sold_product
+    User o|--o{ Sale : created_by
+    User o|--o{ Sale : stock_reserved_by
+    User o|--o{ QuoteConversion : converted_by
+
+    Category o|--o{ Subcategory : parent_category
+    Category o|--o{ Product : category
+    Product }o--o{ Subcategory : subcategories
+    Supplier o|--o{ Product : main_supplier
+    Product ||--o{ ProductImage : images
+    Product ||--o{ StockMovement : movements
+    Product ||--o{ StockCountItem : counted_product
+    StockCount ||--o{ StockCountItem : items
+    User o|--o{ StockCount : counted_by
+
+    Payment ||--o{ PaymentAllocation : allocations
+    Sale ||--o{ PaymentAllocation : sale
+    Invoice o|--o{ PaymentAllocation : invoice
+    Sale o|--o{ Invoice : source_sale
+    Invoice ||--o{ InvoiceItem : items
+    User o|--o{ Invoice : issued_by
+    Comprobante o|--o| Invoice : fiscal_record
+    ConfiguracionARCA ||--o{ Comprobante : company_config
+    Sale o|--o{ Comprobante : source_sale
+    Comprobante ||--o{ ComprobRenglon : lines
+    Comprobante o|--o{ LogARCA : logs
+
+    SupplierTag }o--o{ Supplier : tags
+    Supplier o|--o{ Expense : supplier
+    ExpenseCategory ||--o{ Expense : category
 ```
+
+## Cobertura del diagrama
+
+El diagrama incluye **40 modelos concretos propios** de `core`, `common`, `workspace`, `customers`, `sales`, `products`, `inventory`, `payments`, `bills`, `afip`, `suppliers`, `expenses` y `reports`. `TimeStampedModel`, `SoftDeleteModel` y `BaseModel` son abstractos y no representan tablas propias. `Group`, `Permission` y `ContentType` son entidades de Django incluidas solo para contextualizar relaciones.
+
+`AuditLog.content_object` es una `GenericForeignKey`: `object_id` no constituye una FK SQL hacia cada tabla posible. Además, los campos de auditoría heredados de `BaseModel` se explican en [`DATABASE_ARCHITECTURE.md`](DATABASE_ARCHITECTURE.md), pero se excluyen de las relaciones visuales. Contrasta cualquier cambio del ERD con la declaración vigente de los modelos y migraciones.

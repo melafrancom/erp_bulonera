@@ -340,7 +340,7 @@ GET /afip/            → afip/web/views/ (Monitoreo de certificados y estado WS
 - **Lógica Concentrada en `services.py`:** Las vistas y viewsets se limitan a validar el request, invocar el servicio pertinente y retornar la respuesta formateada.
 - **Política de Costeo por Reposición:** El costo activo del producto se rige por el *Último Precio de Compra / Costo de Reposición* (`Product.cost`). El costo histórico se captura en el momento de la transacción únicamente con fines informativos en `StockMovement.unit_cost` y `SaleItem.unit_cost`.
 - **Apareamiento Contable (P&L):** El Costo de Mercadería Vendida (COGS) en `reports` se reconoce en el mismo período fiscal de la factura autorizada (`Invoice.fecha_emision`). Para ventas no facturadas, se emplean rangos `datetime` conscientes de zona horaria sobre `Sale.date` sin invocar funciones de conversión timezone (`CONVERT_TZ`) de MariaDB.
-- **Continuidad Operativa en Mostrador:** La venta en mostrador no se bloquea por inventario insuficiente; el sistema admite stock cero o negativo salvo que se configure explícitamente `stock_control_enabled=True`.
+- **Continuidad Operativa en Mostrador:** La venta en mostrador no se bloquea por inventario insuficiente; el sistema admite stock cero o negativo de forma ininterrumpida. El flag `Product.stock_control_enabled` se utiliza para tracking y generación de alertas de reposición (`get_low_stock_products`), no como bloqueo de ventas.
 - **Concurrencia en Inventario:** Toda reducción de stock en ventas ordena los ítems por `product_id` previo a la reserva para garantizar locking determinístico libre de deadlocks en MariaDB/InnoDB.
 - **Serializadores Aislados:** Los serializadores se definen exclusivamente en `{app}/api/serializers.py`, nunca inline en vistas.
 
@@ -399,7 +399,7 @@ Conecta semánticamente el código con la documentación técnica y de negocio e
 | [`enterprise-context`](.agents/skills/enterprise-context/SKILL.md) | **Por tarea** | Consulta de contexto comercial, identidad fiscal, CUIT, regímenes de IVA e IIBB. |
 | [`product-marketing-context`](.agents/skills/product-marketing-context/SKILL.md) | **Por tarea** | Redacción técnica de catálogo, público objetivo B2B/B2C e identidad de marca. |
 | [`brain-sync`](.agents/skills/brain-sync/SKILL.md) | **Por tarea** | Creación y estructuración de notas de comunidad arquitectónica en `docs/communities/`. |
-| [`prompt-engineering`](.agents/skills/prompt-engineering/SKILL.md) | **Por tarea** | Creación y optimización de prompts y roles canónicos en formato estructurado XML. |
+| [`prompt-engineering`](.agents/skills/prompt-engineering/SKILL.md) | **Por tarea** | Diseño, revisión, adaptación y auditoría de prompts y roles canónicos bajo framework XML. |
 | [`skill-creator`](.agents/skills/skill-creator/SKILL.md) | **Por tarea** | Creación, conversión, revisión y mantenimiento de skills en `.agents/skills/`. |
 | [`tech-lead-advisor`](.agents/skills/tech-lead-advisor/SKILL.md) | **Bajo demanda** | Consultoría arquitectónica, análisis de alternativas y evaluación de deuda técnica. |
 | [`cybersecurity-audit`](.agents/skills/cybersecurity-audit/SKILL.md) | **Bajo demanda** | Auditoría estática (SAST) de código, infraestructura Docker, certificados AFIP y permisos. |
@@ -425,8 +425,8 @@ Conecta semánticamente el código con la documentación técnica y de negocio e
 | [SecurityChecklist.md](SecurityChecklist.md) | Manual integral de operaciones del VPS, SSH, UFW, Fail2ban, backups cifrados y restauración. |
 | [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) | Arquitectura visual, layout elástico, variables de color y convenciones de UI interna. |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Arquitectura técnica del módulo Sales (modelos, servicios, API y PWA offline). |
-| [DATABASE_ARCHITECTURE.md](DATABASE_ARCHITECTURE.md) | Modelo relacional, ingeniería inversa, transacciones y diagrama de base de datos. |
-| [FULL_DATABASE_ER_DIAGRAM.md](FULL_DATABASE_ER_DIAGRAM.md) | Diagrama Entidad-Relación exhaustivo en formato Mermaid. |
+| [DATABASE_ARCHITECTURE.md](DATABASE_ARCHITECTURE.md) | Persistencia, convenciones de dominio, transaccionalidad e integridad relacional. |
+| [FULL_DATABASE_ER_DIAGRAM.md](FULL_DATABASE_ER_DIAGRAM.md) | Diagrama Entidad-Relación exhaustivo de modelos Django en formato Mermaid. |
 | [API_STRUCTURE.md](API_STRUCTURE.md) | Catálogo de endpoints REST, serializadores y convenciones de códigos de estado HTTP. |
 | [REQUEST_FLOW.md](REQUEST_FLOW.md) | Trazabilidad del flujo de una petición HTTP desde la entrada web hasta la persistencia. |
 | [ARCHITECTURE_VIEWS.md](ARCHITECTURE_VIEWS.md) | Criterios de desacoplamiento entre vistas web tradicionales y endpoints DRF. |
