@@ -1,8 +1,19 @@
+---
+type: ops
+domain: infra
+apps: [deployment, scripts, erp_crm_bulonera, afip, core]
+status: active
+updated: 2026-12-02
+summary: "Manual operativo de seguridad VPS, SSH Ed25519, UFW, Fail2ban, Redis, Celery, MariaDB y backups cifrados AES-256-CBC."
+tags: [obsidian/ops, domain/infra]
+---
+
 # 🛡️ Manual de Seguridad y Operaciones del Servidor — BULONERA ERP
 
+> **Mapa neuronal:** **Infraestructura y módulos:** [deployment](deployment/README.md) · [scripts](scripts/README.md) · [erp_crm_bulonera](erp_crm_bulonera/README.md) · [afip](afip/README.md) · [core](core/README.md)
+
 > Documento central de referencia para la seguridad, diagnóstico, mantenimiento y operación del servidor de producción (VPS Hostinger Ubuntu 24.04).
-> Para detalles del código fuente de cada script, ver [docs/infra/script_creados.md](docs/infra/script_creados.md).
-> La topología general está en [PROJECT_BRAIN.md](PROJECT_BRAIN.md); para despliegues, seguir [PRODUCTION_DEPLOY_STEPS.md](PRODUCTION_DEPLOY_STEPS.md). Una auditoría formal de AppSec/InfraSec se realiza bajo demanda mediante [.agents/skills/cybersecurity-audit/SKILL.md](.agents/skills/cybersecurity-audit/SKILL.md).
+> Para detalles del código fuente de cada script de servidor, ver `docs/infra/script_creados.md` (local). Para guías de despliegue y módulos Docker locales, ver [deployment/README.md](deployment/README.md), [scripts/README.md](scripts/README.md), `PROJECT_BRAIN.md` y `PRODUCTION_DEPLOY_STEPS.md`. Una auditoría formal de AppSec/InfraSec se realiza bajo demanda mediante `.agents/skills/cybersecurity-audit/SKILL.md`.
 
 > **Alcance y autorización:** Este runbook describe la línea base esperada; no confirma por sí solo el estado actual del VPS. Verifica primero el estado real con comandos de lectura. Los comandos que reinician servicios, modifican firewall/SSH, aplican migraciones, alteran Redis o restauran una base de datos son operaciones de producción: ejecútalos solo con autorización explícita y siguiendo el procedimiento de despliegue/rollback. No pegues ni imprimas secretos, `.env`, contraseñas, tokens, claves privadas o certificados AFIP/ARCA en el chat, logs o capturas.
 
@@ -307,7 +318,7 @@ sudo mysql -e "SELECT table_name,
 
 El script usa **AES-256-CBC + PBKDF2** (100.000 iteraciones) y genera un checksum **SHA-256** del archivo cifrado. El checksum detecta cambios respecto de una suma confiable, pero no es una firma ni un MAC: no autentica el origen si el archivo y su checksum se reemplazan juntos. `shred` intenta sobrescribir el temporal sin cifrar; no garantiza borrado físico en SSD, almacenamiento copy-on-write o snapshots.
 
-> 📖 **Código fuente completo del script:** [docs/infra/script_creados.md → Sección 1](docs/infra/script_creados.md)
+> 📖 **Código fuente completo del script (referencia local):** `docs/infra/script_creados.md` → Sección 1 (y utilidades versionadas en [scripts/README.md](scripts/README.md))
 
 ### Archivos clave
 
@@ -481,7 +492,7 @@ sudo systemctl restart fail2ban
 
 La consola web de OpenLiteSpeed (`:7080`) está **cerrada por defecto** en el firewall. Se recomienda el túnel SSH, que no abre el puerto a Internet. `ols-open` modifica UFW y expone temporalmente el panel; úsalo solo si el túnel no es viable, con autorización y verificando el cierre posterior.
 
-> 📖 **Código fuente completo de los scripts:** [docs/infra/script_creados.md → Sección 5](docs/infra/script_creados.md)
+> 📖 **Código fuente completo de los scripts (referencia local):** `docs/infra/script_creados.md` → Sección 5
 
 ### Método A: Scripts `ols-open` / `ols-close` (Rápido)
 
@@ -617,7 +628,7 @@ uptime
 
 ## 🧰 14. Scripts de Infraestructura (Referencia Rápida)
 
-Todos los scripts están documentados en detalle con su código fuente completo en [docs/infra/script_creados.md](docs/infra/script_creados.md).
+Todos los scripts de servidor están documentados en detalle en `docs/infra/script_creados.md` (documentación local) y la infraestructura Docker en [deployment/README.md](deployment/README.md).
 
 | Script | Ubicación | Ejecución | Función |
 |---|---|---|---|

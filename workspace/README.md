@@ -1,4 +1,17 @@
+---
+type: app
+domain: core
+app: workspace
+status: active
+updated: 2026-12-03
+summary: "Escritorio operativo interno: notas rápidas, tareas, calendario y control estricto anti-IDOR por propietario."
+tags: [obsidian/app, domain/core]
+---
+
 # 📦 Módulo Workspace — Cerebro Local
+
+> **Mapa neuronal:** **Módulos relacionados:** [core](../core/README.md) · [common](../common/README.md) · [api](../api/README.md) · [templates](../templates/README.md)
+> **Flujos transversales (local):** `_COMMUNITY_Auth RBAC and Module Permissions.md`
 
 ## 🎯 Propósito
 El módulo `workspace` implementa el escritorio personal de productividad para los usuarios del ERP (operadores, gerentes y administradores). Transforma la ruta de inicio autenticada (`/` → `/workspace/`) en un tablero interactivo y reactivo compuesto por:

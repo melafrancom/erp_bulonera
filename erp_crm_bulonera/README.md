@@ -1,4 +1,17 @@
+---
+type: app
+domain: core
+app: erp_crm_bulonera
+status: active
+updated: 2026-12-03
+summary: "Núcleo de configuración Django: settings multi-ambiente, enrutador raíz, Celery/Beat y healthcheck."
+tags: [obsidian/app, domain/core]
+---
+
 # 📦 Módulo erp_crm_bulonera — Cerebro Local
+
+> **Mapa neuronal:** **Docs internas:** [settings_environments](docs/settings_environments.md) | **Módulos relacionados:** [deployment](../deployment/README.md) · [api](../api/README.md) · [core](../core/README.md) · [afip](../afip/README.md) · [SecurityChecklist](../SecurityChecklist.md)
+> **Flujos transversales (local):** `_COMMUNITY_Docker Production OLS and Encrypted Backups.md` · `_COMMUNITY_ARCA WSAA Auth and SOAP Clients.md`
 
 ## 🎯 Propósito
 El módulo `erp_crm_bulonera` es la raíz de configuración del proyecto Django de **BULONERA ERP**. Define la orquestación central de la aplicación, controlando la carga de variables de entorno, la inicialización de la instancia de Celery y las tareas programadas (Beat), el ruteo global de URLs web y de la API REST, y los settings adaptados a los entornos de desarrollo, tests locales y producción en VPS.

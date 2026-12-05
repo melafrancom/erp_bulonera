@@ -1,4 +1,16 @@
+---
+type: architecture
+domain: inventory
+apps: [inventory, products, sales]
+status: active
+updated: 2026-12-02
+summary: "Ciclo progresivo de conteos físicos (StockCount), bloqueo post-cierre y conciliación atómica."
+tags: [obsidian/architecture, domain/inventory]
+---
+
 # 📈 Flujo de Conteo Físico Progresivo
+
+> **Mapa neuronal:** **Módulo:** [inventory](../README.md) | **Relacionados:** [products](../../products/README.md) · [sales](../../sales/README.md)
 
 Este documento detalla el ciclo de vida de los inventarios físicos y las auditorías de stock dentro de **BULONERA ERP**, explicando la progresividad del proceso y cómo se concilian las discrepancias detectadas con el stock real del sistema.
 

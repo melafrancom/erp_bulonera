@@ -1,4 +1,17 @@
+---
+type: app
+domain: core
+app: core
+status: active
+updated: 2026-12-03
+summary: "Autenticación JWT/Session, RBAC granular (ModulePermission), UserLog, notificaciones internas y aprobación de operadores."
+tags: [obsidian/app, domain/core]
+---
+
 # 📦 Módulo Core — Cerebro Local
+
+> **Mapa neuronal:** **Docs y tests:** [user_roles](docs/user_roles.md) · [tests/README](tests/README.md) | **Módulos relacionados:** [common](../common/README.md) · [api](../api/README.md) · [workspace](../workspace/README.md) · [SecurityChecklist](../SecurityChecklist.md)
+> **Flujos transversales (local):** `_COMMUNITY_Auth RBAC and Module Permissions.md` · `_COMMUNITY_BaseModel Immutable Audit and API Envelope.md` · `_COMMUNITY_Quote to Sale Lifecycle.md` · `_COMMUNITY_PWA Offline Sync and Conflict Resolution.md`
 
 ## 🎯 Propósito
 El módulo `core` es el pilar fundamental para la autenticación, control de accesos y administración de personal de **BULONERA ERP**. Implementa el modelo de usuario personalizado (`User`), define la matriz de roles y permisos específicos del negocio, controla las auditorías de actividad por usuario (`UserLog`) y maneja el flujo de registro y aprobación de nuevos operadores de salón (`RegistrationRequest`).

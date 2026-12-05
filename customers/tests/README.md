@@ -1,4 +1,16 @@
+---
+type: guide
+domain: customers
+apps: [customers]
+status: active
+updated: 2026-12-02
+summary: "Guía de ejecución condicional en Docker de las pruebas del módulo customers."
+tags: [obsidian/ops, domain/customers]
+---
+
 # Tests del Módulo Customers
+
+> **Mapa neuronal:** **Módulo:** [customers](../README.md) · [tax_sync_rules](../docs/tax_sync_rules.md) | **Relacionados:** [core/tests](../../core/tests/README.md) · [products/tests](../../products/tests/README.md)
 
 Este directorio contiene las pruebas automatizadas para la aplicación `customers`.
 

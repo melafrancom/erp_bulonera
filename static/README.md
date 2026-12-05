@@ -1,4 +1,17 @@
+---
+type: app
+domain: pwa
+app: static
+status: active
+updated: 2026-12-03
+summary: "Assets frontend: Service Worker PWA, IndexedDB offline-db.js, Tailwind CSS, JS modular y Lucide local."
+tags: [obsidian/app, domain/pwa]
+---
+
 # Static Files Structure - Bulonera Alvear ERP/CRM
+
+> **Mapa neuronal:** **Módulos relacionados:** [templates](../templates/README.md) · [sales](../sales/README.md) · [sync_architecture](../sales/docs/sync_architecture.md) · [template_design_system](../templates/docs/template_design_system.md)
+> **Flujos transversales (local):** `_COMMUNITY_PWA Offline Sync and Conflict Resolution.md`
 
 Estructura modular de archivos estáticos para el proyecto.
 

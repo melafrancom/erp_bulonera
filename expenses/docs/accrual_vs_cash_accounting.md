@@ -1,4 +1,16 @@
+---
+type: architecture
+domain: procurement
+apps: [expenses, reports, suppliers]
+status: active
+updated: 2026-12-02
+summary: "Diferenciación contable devengado vs percibido en gastos OPEX para P&L y Cash Flow."
+tags: [obsidian/architecture, domain/procurement]
+---
+
 # 📊 Devengado vs. Percibido (Económico vs. Financiero)
+
+> **Mapa neuronal:** **Módulo:** [expenses](../README.md) | **Relacionados:** [reports](../../reports/README.md) · [snapshot_cache_invalidation](../../reports/docs/snapshot_cache_invalidation.md) · [suppliers](../../suppliers/README.md)
 
 Este documento detalla la distinción técnica entre las dos fechas registradas para los gastos en **BULONERA ERP** y su importancia para la generación de reportes económicos y flujos de caja financieros.
 

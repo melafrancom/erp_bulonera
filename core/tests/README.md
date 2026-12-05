@@ -1,4 +1,16 @@
+---
+type: guide
+domain: core
+apps: [core]
+status: active
+updated: 2026-12-02
+summary: "Guía de ejecución condicional en Docker de las pruebas del módulo core."
+tags: [obsidian/ops, domain/core]
+---
+
 # Tests - Módulo Core
+
+> **Mapa neuronal:** **Módulo:** [core](../README.md) · [user_roles](../docs/user_roles.md) | **Relacionados:** [customers/tests](../../customers/tests/README.md) · [products/tests](../../products/tests/README.md)
 
 ## Ejecutar todos los tests
 ```bash

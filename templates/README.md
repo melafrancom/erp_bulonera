@@ -1,4 +1,17 @@
+---
+type: app
+domain: ui
+app: templates
+status: active
+updated: 2026-12-03
+summary: "Plantillas HTML5 Django del ERP: TailwindCSS v3, Alpine.js, Lucide Icons y componentes DRY Light/Dark."
+tags: [obsidian/app, domain/ui]
+---
+
 # 📦 UI Templates — Cerebro Local
+
+> **Mapa neuronal:** **Docs internas:** [template_design_system](docs/template_design_system.md) | **Módulos relacionados:** [static](../static/README.md) · [sales](../sales/README.md) · [workspace](../workspace/README.md) · [core](../core/README.md)
+> **Flujos transversales (local):** `_COMMUNITY_BaseModel Immutable Audit and API Envelope.md` · `_COMMUNITY_PWA Offline Sync and Conflict Resolution.md`
 
 ## 🎯 Propósito
 El directorio `templates` consolida todas las interfaces de usuario web (HTML layouts) del ERP renderizadas en servidor mediante el motor de plantillas de Django. Sigue el patrón estético premium "**The Bulonera Pattern**", estructurando el frontend mediante **TailwindCSS v3** para estilos atómicos, **Alpine.js** para interactividad asíncrona ligera en el cliente y **Lucide Icons** para iconografía vectorizada.

@@ -1,4 +1,17 @@
+---
+type: app
+domain: payments
+app: payments
+status: active
+updated: 2026-12-03
+summary: "Cobranzas multi-medio, cuentas corrientes e imputaciones PaymentAllocation con reversión ante Notas de Crédito."
+tags: [obsidian/app, domain/payments]
+---
+
 # 📦 Módulo Payments — Cerebro Local
+
+> **Mapa neuronal:** **Docs internas:** [payment_allocation](docs/payment_allocation.md) | **Módulos relacionados:** [customers](../customers/README.md) · [sales](../sales/README.md) · [bills](../bills/README.md) · [reports](../reports/README.md) · [common](../common/README.md)
+> **Flujos transversales (local):** `_COMMUNITY_Checking Account and Payment Allocations.md` · `_COMMUNITY_Electronic Invoicing and Credit Notes.md` · `_COMMUNITY_Financial PnL CashFlow and Snapshots.md`
 
 ## 🎯 Propósito
 El módulo `payments` gestiona los cobros recibidos de clientes, las cuentas corrientes y la distribución (imputación) de fondos hacia ventas y facturas. Admite múltiples métodos de pago (efectivo, transferencias, cheques, tarjetas), la asignación de pagos parciales o a cuenta (anticipos), y la liberación automática de saldos en cuenta corriente ante devoluciones u anulaciones fiscales.

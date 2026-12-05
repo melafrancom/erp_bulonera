@@ -1,4 +1,17 @@
+---
+type: app
+domain: customers
+app: customers
+status: active
+updated: 2026-12-03
+summary: "CRM de clientes, segmentos, límites de crédito en cuenta corriente y sincronización impositiva contra Padrón ARCA."
+tags: [obsidian/app, domain/customers]
+---
+
 # 📦 Módulo Customers — Cerebro Local
+
+> **Mapa neuronal:** **Docs y tests:** [tax_sync_rules](docs/tax_sync_rules.md) · [tests/README](tests/README.md) | **Módulos relacionados:** [afip](../afip/README.md) · [sales](../sales/README.md) · [payments](../payments/README.md) · [bills](../bills/README.md) · [common](../common/README.md)
+> **Flujos transversales (local):** `_COMMUNITY_Customer Tax and Padron ARCA Sync.md` · `_COMMUNITY_Checking Account and Payment Allocations.md` · `_COMMUNITY_Quote to Sale Lifecycle.md` · `_COMMUNITY_Pricing Lists and Bidirectional Calculation.md`
 
 ## 🎯 Propósito
 El módulo `customers` centraliza el CRM (Customer Relationship Management) del ERP. Permite la administración integral de clientes (tanto personas físicas como jurídicas), su segmentación comercial, el control de límites de crédito para cuentas corrientes, plazos de pago y la integración directa con los padrones de la AFIP para la sincronización automática de la condición tributaria a partir del CUIT.

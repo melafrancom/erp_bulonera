@@ -1,4 +1,17 @@
+---
+type: app
+domain: inventory
+app: inventory
+status: active
+updated: 2026-12-03
+summary: "Control de existencias, kardex StockMovement con locking determinista y auditorías físicas StockCount."
+tags: [obsidian/app, domain/inventory]
+---
+
 # 📦 Módulo Inventory — Cerebro Local
+
+> **Mapa neuronal:** **Docs internas:** [stock_count_workflow](docs/stock_count_workflow.md) | **Módulos relacionados:** [products](../products/README.md) · [sales](../sales/README.md) · [reports](../reports/README.md) · [common](../common/README.md)
+> **Flujos transversales (local):** `_COMMUNITY_Inventory Stock and Physical Count.md` · `_COMMUNITY_Quote to Sale Lifecycle.md` · `_COMMUNITY_Catalog Import Export and Costing.md`
 
 ## 🎯 Propósito
 El módulo `inventory` gestiona el control de stock, almacenes, inventarios físicos y la trazabilidad de todos los movimientos de mercadería de **Bulonera Alvear**. Admite la venta con stock cero o negativo (para agilizar el mostrador) y provee herramientas para realizar auditorías e inventarios físicos periódicos de forma progresiva.

@@ -1,4 +1,16 @@
+---
+type: architecture
+domain: customers
+apps: [customers, afip]
+status: active
+updated: 2026-12-02
+summary: "Validación de checksum CUIT/CUIL y reglas de protección del IVA al sincronizar clientes con Padrón AFIP."
+tags: [obsidian/architecture, domain/customers]
+---
+
 # ⚖️ Sincronización Fiscal de Clientes y Protección del IVA
+
+> **Mapa neuronal:** **Módulo:** [customers](../README.md) | **Relacionados:** [afip](../../afip/README.md) · [wsaa_soap_protocol](../../afip/docs/wsaa_soap_protocol.md) · [bills](../../bills/README.md)
 
 Este documento detalla el algoritmo de validación de CUITs y la lógica de protección del IVA aplicada al sincronizar los datos de clientes contra el padrón impositivo de la AFIP en **BULONERA ERP**.
 
@@ -6,7 +18,7 @@ Este documento detalla el algoritmo de validación de CUITs y la lógica de prot
 
 ## 🔢 Validación de CUIT/CUIL (Checksum Modulus 11)
 
-Antes de guardar o sincronizar cualquier cliente, el sistema valida la estructura del CUIT/CUIL/DNI mediante el validador [validate_cuit_checksum](file:///c:/Users/frank/Desktop/BULONERA_ERP/customers/models.py#L53-L58):
+Antes de guardar o sincronizar cualquier cliente, el sistema valida la estructura del CUIT/CUIL/DNI mediante el validador [validate_cuit_checksum](../models.py#L53-L58):
 
 1.  **Formatos Admitidos:** Se admiten números sin guiones, con longitud entre 7 y 11 dígitos.
 2.  **Dígito Verificador (Modulus 11):** Para identificadores de 11 dígitos, se ejecuta el cálculo de checksum oficial de la AFIP:

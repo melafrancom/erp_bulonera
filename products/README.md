@@ -1,4 +1,17 @@
+---
+type: app
+domain: products
+app: products
+status: active
+updated: 2026-12-04
+summary: "Catálogo maestro, categorías, listas de precios (PriceList), costeo por reposición e import/export masivo Excel/CSV."
+tags: [obsidian/app, domain/products]
+---
+
 # 📦 Módulo Products — Cerebro Local
+
+> **Mapa neuronal:** **Tests y módulos:** [tests/README](tests/README.md) · [inventory](../inventory/README.md) · [sales](../sales/README.md) · [suppliers](../suppliers/README.md) · [customers](../customers/README.md)
+> **Flujos transversales (local):** `_COMMUNITY_Catalog Import Export and Costing.md` · `_COMMUNITY_Pricing Lists and Bidirectional Calculation.md` · `_COMMUNITY_Inventory Stock and Physical Count.md` · `_COMMUNITY_Quote to Sale Lifecycle.md`
 
 ## 🎯 Propósito
 El módulo `products` centraliza el catálogo maestro de artículos, categorías y listas de precios de **Bulonera Alvear**. Su propósito es modelar la taxonomía del catálogo, administrar las especificaciones físicas particulares de la bulonería, calcular dinámicamente los precios de lista aplicando recargos o descuentos, y proveer un motor masivo de importación y exportación de datos en memoria (archivos Excel y CSV).
@@ -24,7 +37,10 @@ El módulo `products` centraliza el catálogo maestro de artículos, categorías
 *   `ProductService`: CRUD y operaciones sobre productos (`create_product`, `update_product`, `update_price`). Utiliza bloqueo pesimista `select_for_update()` en `update_product` y `update_price` para prevenir *lost updates* concurrentes. Valida la unicidad del código de negocio contemplando registros eliminados lógicamente y genera códigos de barra/QR en memoria.
 *   `PriceService`: Cómputo dinámico de precios netos y finales cruzando la ficha del producto con recargos o bonificaciones de listas comerciales.
 *   `ProductImportService`: Lógica transaccional modular (`_resolve_category`, `_resolve_supplier`, `_process_main_image`, `_process_subcategories_and_gallery`) para la importación y validación masiva de catálogo a través de planillas Excel/CSV. Sincroniza automáticamente el inventario mediante `InventoryService.adjust_stock()` para mantener el trazado de auditoría (`StockMovement`).
-*   `ProductExportService`: Generador y formateador de hojas de cálculo Excel en memoria (`io.BytesIO()`) evitando leaks de disco en producción.
+*   `ProductExportService`: Generador y formateador de hojas de cálculo Excel en memoria (`io.BytesIO()`) evitando leaks de disco en producción mediante `export_to_excel` (catálogo general) y `export_for_web` (formato compatible con tienda online).
+
+### 🔗 Frontera Actual con BULONERA WEB
+Hoy la sincronización de catálogo desde el ERP hacia `BULONERA WEB` se realiza exclusivamente mediante `ProductExportService.export_for_web` (`GET /api/v1/products/export/web/` y el comando `manage.py export_products_web`), más el volumen físico de imágenes compartido `/var/www/shared/media/` (`www-data`, `33:33`). No existe conexión HTTP directa activa hasta que se implemente el cliente `erp_client` del lado web (Fase 3B).
 
 ## 🛡️ Reglas de Seguridad y Control de Acceso
 *   **Permisos de Gestión Canónicos (`@permission_required('can_manage_products')`)**: Las vistas web mutantes (`product_create`, `product_edit`, `product_delete`, `product_import`, `pricelist_*`) están estrictamente protegidas con el decorador canónico que devuelve HTTP 403 `PermissionDenied` ante usuarios no autorizados (ej: rol `viewer` u operadores sin permisos).

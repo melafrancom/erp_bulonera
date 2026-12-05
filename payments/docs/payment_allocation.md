@@ -1,4 +1,16 @@
+---
+type: architecture
+domain: payments
+apps: [payments, customers, bills, sales]
+status: active
+updated: 2026-12-02
+summary: "Imputación multi-comprobante de cobros (PaymentAllocation), anticipos y liberación de saldos por Notas de Crédito."
+tags: [obsidian/architecture, domain/payments]
+---
+
 # 💳 Imputación de Cobros e Impacto de Notas de Crédito
+
+> **Mapa neuronal:** **Módulo:** [payments](../README.md) | **Relacionados:** [customers](../../customers/README.md) · [bills](../../bills/README.md) · [sales](../../sales/README.md) · [reports](../../reports/README.md)
 
 Este documento detalla las reglas de negocio, concurrencia y flujos de datos aplicados en **BULONERA ERP** para la imputación (alocación) de cobros a las cuentas corrientes de los clientes y la liberación de saldos por cancelaciones fiscales.
 

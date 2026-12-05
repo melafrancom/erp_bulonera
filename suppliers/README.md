@@ -1,4 +1,17 @@
+---
+type: app
+domain: procurement
+app: suppliers
+status: active
+updated: 2026-12-04
+summary: "Catálogo maestro de proveedores, condiciones comerciales, cuentas bancarias y verificación fiscal CUIT."
+tags: [obsidian/app, domain/procurement]
+---
+
 # 📦 Módulo Suppliers — Cerebro Local
+
+> **Mapa neuronal:** **Docs internas:** [supplier_verification](docs/supplier_verification.md) | **Módulos relacionados:** [products](../products/README.md) · [expenses](../expenses/README.md) · [common](../common/README.md)
+> **Flujos transversales (local):** `_COMMUNITY_Suppliers Procurement and OPEX Expenses.md` · `_COMMUNITY_Catalog Import Export and Costing.md`
 
 ## 🎯 Propósito
 El módulo `suppliers` gestiona el **catálogo maestro de proveedores** comerciales y de servicios de **Bulonera Alvear**. Administra sus datos de contacto, domicilios, información bancaria (para transferencias de pagos) y condiciones comerciales (plazos de pago, descuentos). Es la fuente de verdad de proveedores referenciada por `products` (catálogo de artículos) y `expenses` (egresos operativos).
@@ -18,6 +31,7 @@ El módulo `suppliers` gestiona el **catálogo maestro de proveedores** comercia
 *   `validate_cuit_checksum()`: Valida el checksum Modulus 11 argentino de forma condicional, permitiendo de manera segura proveedores informales o en proceso de alta (`cuit=None` o `cuit=""`).
 *   `Supplier.delete(...)`: Sobrescribe el borrado lógico para agregar un prefijo `__deleted_<id>_` al campo `cuit`, liberando la restricción única en base de datos.
 *   `SupplierTag.delete(...)`: Modifica el nombre y slug con el prefijo de borrado para liberar el nombre único.
+*   `SupplierService` (`suppliers/services.py`): Centraliza la gestión transaccional y de consulta de proveedores (`create_supplier`, `update_supplier`, `soft_delete`, `get_supplier_products`, `get_supplier_stats`).
 *   `SupplierImportService`: Servicio de importación masiva desde archivos `.xlsx` y `.csv` con mapeo de columnas bilingüe, validación por fila aislada en `@transaction.atomic` y reporte detallado de errores.
 
 ## 🛡️ Seguridad y Control de Acceso

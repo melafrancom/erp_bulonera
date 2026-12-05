@@ -1,4 +1,16 @@
+---
+type: architecture
+domain: afip
+apps: [afip, bills]
+status: active
+updated: 2026-12-03
+summary: "Protocolo de autenticación WSAA, firma PKCS#7, WSDLs estáticos locales, endpoints ARCA y bitácora inmutable LogARCA."
+tags: [obsidian/architecture, domain/afip]
+---
+
 # 🔑 Autenticación WSAA y Protocolo SOAP
+
+> **Mapa neuronal:** **Módulo:** [afip](../README.md) | **Relacionados:** [bills](../../bills/README.md) · [afip_integration](../../bills/docs/afip_integration.md) · [customers](../../customers/README.md)
 
 Este documento detalla el mecanismo de autenticación criptográfica de **BULONERA ERP** con la AFIP, cubriendo el ciclo del WSAA (Web Service de Autenticación y Autorización) y el consumo de servicios SOAP.
 
@@ -49,11 +61,11 @@ sequenceDiagram
 
 ---
 
-## 📡 Protocolo SOAP y Librería Zeep
+## 📡 Protocolo SOAP nativo (`ElementTree` + `requests`)
 
-El ERP consume los servicios mediante la librería de Python **Zeep**, aplicando las siguientes configuraciones de rendimiento y robustez:
+El ERP consume los servicios SOAP de ARCA sin dependencias pesadas (como Zeep), usando `xml.etree.ElementTree`, `requests` y el adaptador TLS 1.2 `crear_session_afip` (`afip/clients/ssl_adapter.py`) en `wsaa_client.py`, `wsfev1_client.py` y `ws_padron_client.py`:
 
-*   **WSDLs Locales:** Para evitar latencia y fallos al descargar las definiciones de la AFIP en caliente, el sistema utiliza archivos locales estáticos ([wsdl.xml](file:///c:/Users/frank/Desktop/BULONERA_ERP/afip/wsdl.xml) y [wsdl_padron.xml](file:///c:/Users/frank/Desktop/BULONERA_ERP/afip/wsdl_padron.xml)).
+*   **WSDLs Locales de Referencia:** Para evitar latencia y fallos al descargar definiciones en caliente, el repositorio empaqueta los esquemas estáticos ([wsdl.xml](../wsdl.xml) y [wsdl_padron.xml](../wsdl_padron.xml)).
 *   **Estructura del SOAP Envelope:**
     Todas las peticiones a la API del Web Service de Facturación (WSFEv1) envían como cabecera un objeto de autorización:
     ```xml
@@ -63,6 +75,22 @@ El ERP consume los servicios mediante la librería de Python **Zeep**, aplicando
         <Cuit>cuit_emisor</Cuit>
     </FEAuthRequest>
     ```
+
+---
+
+## 🌐 Endpoints Oficiales ARCA y Despliegue en Producción
+
+| Servicio | Homologación | Producción |
+|---|---|---|
+| **WSAA (`LoginCms`)** | `https://wsaahomo.afip.gov.ar/ws/services/LoginCms` | `https://wsaa.afip.gov.ar/ws/services/LoginCms` |
+| **WSFEv1 (`service.asmx`)** | `https://wswhomo.afip.gov.ar/wsfev1/service.asmx` | `https://servicios1.afip.gov.ar/wsfev1/service.asmx` |
+| **Padrón A5 (`getPersona_v2`)** | `https://awshomo.afip.gov.ar/sr-padron/webservices/personaServiceA5` | `https://aws.afip.gov.ar/sr-padron/webservices/personaServiceA5` |
+
+*   **Topología de Certificados en Producción (`punto_venta=5`, vigencia `2026-05-07` a `2028-05-06`):** En el host VPS residen bajo `/var/www/erp/src/afip/certs/produccion/certificado_con_clave_produccion.pem` y `/var/www/erp/src/afip/keys/produccion/` (`chmod 700` en directorios, `chmod 400` en `.pem`/`.crt`), montados en solo lectura dentro del contenedor Docker en `/app/afip/certs/produccion/certificado_con_clave_produccion.pem`.
+*   **Verificación y Troubleshooting OpenSSL:**
+    *   Vigencia del certificado: `openssl x509 -in cert.pem -noout -dates`
+    *   Correspondencia certificado ↔ clave privada: comparar `openssl x509 -in cert.pem -noout -pubkey | md5sum` contra `openssl pkey -in key.pem -pubout | md5sum`.
+    *   Nunca desactivar la verificación TLS (`verify=False`) en producción.
 
 ---
 

@@ -1,4 +1,16 @@
+---
+type: architecture
+domain: infra
+apps: [erp_crm_bulonera, deployment]
+status: active
+updated: 2026-12-02
+summary: "Settings multi-ambiente (local, test, production), variables de entorno y orquestación Celery."
+tags: [obsidian/architecture, domain/infra]
+---
+
 # 🔧 Configuración de Ambientes y Celery
+
+> **Mapa neuronal:** **Módulo:** [erp_crm_bulonera](../README.md) | **Relacionados:** [deployment](../../deployment/README.md) · [scripts](../../scripts/README.md) · [SecurityChecklist](../../SecurityChecklist.md)
 
 Este documento detalla la estructura de variables de configuración, la arquitectura multi-ambiente de settings y el sistema de tareas asíncronas de **BULONERA ERP**.
 

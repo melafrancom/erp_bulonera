@@ -1,4 +1,16 @@
+---
+type: architecture
+domain: sales
+apps: [sales, products, bills]
+status: active
+updated: 2026-12-02
+summary: "Algoritmo bidireccional neto ↔ IVA en mostrador y deducción inversa desde total objetivo."
+tags: [obsidian/architecture, domain/sales]
+---
+
 # 📐 Cálculo Bidireccional de Precios (Modo Mostrador)
+
+> **Mapa neuronal:** **Módulo:** [sales](../README.md) · [sync_architecture](sync_architecture.md) | **Relacionados:** [products](../../products/README.md) · [bills](../../bills/README.md)
 
 Este documento detalla el mecanismo matemático que permite a los vendedores de salón de **Bulonera Alvear** cotizar productos de forma flexible en el mostrador. Soporta el ingreso del precio unitario para obtener el total, o el ingreso de un total objetivo para deducir automáticamente el precio unitario neto antes de impuestos y descuentos.
 
@@ -23,7 +35,7 @@ $$\text{Total} = \text{Subtotal con Descuento} \times \left(1 + \frac{\text{alic
 
 ### Modo 2: `total_to_price` (Total Objetivo → Precio)
 El sistema ejecuta el cálculo inverso para deducir el `unit_price` a partir del `target_total`. 
-El flujo de cálculo inverso implementado en [SaleItem._calculate_unit_price_from_total](file:///c:/Users/frank/Desktop/BULONERA_ERP/sales/models.py#L196-L217) sigue estos pasos:
+El flujo de cálculo inverso implementado en [SaleItem._calculate_unit_price_from_total](../models.py#L196-L217) sigue estos pasos:
 
 1.  **Reversión del Impuesto (IVA):**
     $$\text{Subtotal antes de IVA} = \frac{\text{target\_total}}{1 + \frac{\text{alicuota\_iva}}{100}}$$

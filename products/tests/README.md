@@ -1,4 +1,16 @@
+---
+type: guide
+domain: products
+apps: [products]
+status: active
+updated: 2026-12-02
+summary: "Guía de ejecución condicional en Docker de las pruebas del módulo products."
+tags: [obsidian/ops, domain/products]
+---
+
 # Tests para módulo Products - ERP Bulonera Alvear
+
+> **Mapa neuronal:** **Módulo:** [products](../README.md) · [inventory](../../inventory/README.md) | **Relacionados:** [core/tests](../../core/tests/README.md) · [customers/tests](../../customers/tests/README.md)
 
 ## Ejecutar todos los tests
 

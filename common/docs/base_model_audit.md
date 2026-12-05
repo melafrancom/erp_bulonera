@@ -1,4 +1,16 @@
+---
+type: architecture
+domain: common
+apps: [common, core, api]
+status: active
+updated: 2026-12-02
+summary: "Jerarquía BaseModel, soft-delete con mangling único y registro inmutable AuditLog en BULONERA ERP."
+tags: [obsidian/architecture, domain/common]
+---
+
 # 🧱 Modelo Base y Auditoría Inmutable
+
+> **Mapa neuronal:** **Módulo:** [common](../README.md) | **Relacionados:** [core](../../core/README.md) · [api](../../api/README.md) · [api_standards](../../api/docs/api_standards.md)
 
 Este documento detalla el diseño e implementación de las clases fundacionales de persistencia y auditoría de **BULONERA ERP**, que garantizan trazabilidad absoluta de las mutaciones de datos y permiten el borrado lógico.
 
@@ -6,7 +18,7 @@ Este documento detalla el diseño e implementación de las clases fundacionales 
 
 ## 🧬 Jerarquía y Estructura de `BaseModel`
 
-Todos los modelos de negocio heredan de `BaseModel` (definido en [common/models.py](file:///c:/Users/frank/Desktop/BULONERA_ERP/common/models.py#L92)), que consolida campos y comportamientos de dos clases abstractas:
+Todos los modelos de negocio heredan de `BaseModel` (definido en [common/models.py](../models.py#L92)), que consolida campos y comportamientos de dos clases abstractas:
 
 ```
   ┌────────────────────────────────────────────────────────┐

@@ -1,4 +1,16 @@
+---
+type: architecture
+domain: ui
+apps: [templates, static, core]
+status: active
+updated: 2026-12-02
+summary: "Convenciones Django Templates, TailwindCSS v3, Alpine.js, anti-FOUC y parciales DRY."
+tags: [obsidian/architecture, domain/ui]
+---
+
 # 🎨 Estándares de Plantillas y Componentes DRY
+
+> **Mapa neuronal:** **Módulo:** [templates](../README.md) | **Relacionados:** [static](../../static/README.md) · [core](../../core/README.md) · [sales](../../sales/README.md)
 
 Este documento detalla las convenciones frontend, la estructura del motor de plantillas de Django, la integración de TailwindCSS y Alpine.js, y los componentes de interfaz reutilizables aplicados en **BULONERA ERP**.
 
@@ -6,7 +18,7 @@ Este documento detalla las convenciones frontend, la estructura del motor de pla
 
 ## 🌓 Detección e Inyección de Tema (Modo Oscuro)
 
-Para evitar el parpadeo de pantalla en blanco (FOUC - Flash of Unstyled Content) al recargar vistas, el archivo [templates/base/base.html](file:///c:/Users/frank/Desktop/BULONERA_ERP/templates/base/base.html) inyecta de forma inmediata en el `<head>` un bloque JavaScript bloqueante de renderizado:
+Para evitar el parpadeo de pantalla en blanco (FOUC - Flash of Unstyled Content) al recargar vistas, el archivo [templates/base/base.html](../base/base.html) inyecta de forma inmediata en el `<head>` un bloque JavaScript bloqueante de renderizado:
 
 ```javascript
 // Detección automática en head

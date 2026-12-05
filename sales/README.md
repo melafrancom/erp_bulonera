@@ -1,4 +1,17 @@
+---
+type: app
+domain: sales
+app: sales
+status: active
+updated: 2026-12-03
+summary: "Ciclo comercial Quote → Sale, mostrador offline-first PWA, edición auditada de costos y facturación."
+tags: [obsidian/app, domain/sales]
+---
+
 # 📦 Módulo Sales — Cerebro Local
+
+> **Mapa neuronal:** **Docs internas:** [price_calculation](docs/price_calculation.md) · [sync_architecture](docs/sync_architecture.md) | **Módulos relacionados:** [products](../products/README.md) · [customers](../customers/README.md) · [inventory](../inventory/README.md) · [bills](../bills/README.md) · [static](../static/README.md)
+> **Flujos transversales (local):** `_COMMUNITY_Quote to Sale Lifecycle.md` · `_COMMUNITY_PWA Offline Sync and Conflict Resolution.md` · `_COMMUNITY_Pricing Lists and Bidirectional Calculation.md` · `_COMMUNITY_Electronic Invoicing and Credit Notes.md` · `_COMMUNITY_Checking Account and Payment Allocations.md`
 
 ## 🎯 Propósito
 El módulo `sales` gestiona el ciclo comercial completo de la empresa. Permite la creación y control de presupuestos (`Quote`), su conversión a ventas (`Sale`), el despacho de mercadería y la facturación, integrando además capacidades de sincronización sin conexión (offline-first) para vendedores de salón o mostrador mediante una PWA.

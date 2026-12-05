@@ -1,4 +1,16 @@
+---
+type: architecture
+domain: api
+apps: [api, common, core]
+status: active
+updated: 2026-12-04
+summary: "Estándares REST del ERP: EnvelopeRenderer, custom_exception_handler + trace_id y paginación uniforme."
+tags: [obsidian/architecture, domain/api]
+---
+
 # 📡 Estándares de API y Envoltura JSON
+
+> **Mapa neuronal:** **Módulo:** [api](../README.md) | **Relacionados:** [common](../../common/README.md) · [base_model_audit](../../common/docs/base_model_audit.md) · [sales](../../sales/README.md)
 
 Este documento detalla los estándares técnicos aplicados a la API REST de **BULONERA ERP** para garantizar la interoperabilidad, consistencia en el manejo de errores y rendimiento móvil (PWA offline).
 
@@ -6,7 +18,7 @@ Este documento detalla los estándares técnicos aplicados a la API REST de **BU
 
 ## ✉️ Envoltura de Respuesta JSON (Envelope Standard)
 
-Toda respuesta emitida por los endpoints REST del ERP se envuelve en una estructura común formateada por el renderer personalizado `StandardJSONRenderer` (definido en [api/renderers.py](file:///c:/Users/frank/Desktop/BULONERA_ERP/api/renderers.py)):
+Toda respuesta emitida por los endpoints REST del ERP se envuelve en una estructura común formateada por el renderer personalizado `EnvelopeRenderer` (definido en [api/renderers.py](../renderers.py)):
 
 ### 1. Respuesta Exitosa (Success Payload)
 ```json
@@ -49,7 +61,7 @@ Toda respuesta emitida por los endpoints REST del ERP se envuelve en una estruct
 
 ## 🛡️ Manejador Global de Excepciones
 
-El manejador `custom_exception_handler` ([api/exceptions.py](file:///c:/Users/frank/Desktop/BULONERA_ERP/api/exceptions.py)) intercepta todas las excepciones y las traduce:
+El manejador `custom_exception_handler` ([api/exceptions.py](../exceptions.py)) intercepta todas las excepciones y las traduce:
 
 1.  **Excepciones de validación de DRF:** Convierte los errores de los serializadores en el arreglo `errors` con el código `validation_error`.
 2.  **Excepciones de Permisos e Inexistencias:** Traduce HTTP 403 a `permission_denied` y HTTP 404 a `not_found`.
@@ -62,7 +74,7 @@ El manejador `custom_exception_handler` ([api/exceptions.py](file:///c:/Users/fr
 
 Para optimizar el uso de red y memoria (especialmente en Hostinger VPS), las listas grandes utilizan paginación:
 
-*   **Clase:** `StandardResultsSetPagination` ([api/pagination.py](file:///c:/Users/frank/Desktop/BULONERA_ERP/api/pagination.py)).
+*   **Clase:** `ERPPageNumberPagination` ([api/pagination.py](../pagination.py)).
 *   **Tamaño por defecto:** **100 registros** por página.
 *   **Estructura de datos paginados (dentro de `data`):**
     ```json

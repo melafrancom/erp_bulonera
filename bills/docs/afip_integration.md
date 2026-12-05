@@ -1,4 +1,16 @@
+---
+type: architecture
+domain: bills
+apps: [bills, afip, sales]
+status: active
+updated: 2026-12-02
+summary: "Diseño de integración fiscal AFIP/ARCA desde bills: emisión asíncrona de facturas y anulación por Nota de Crédito."
+tags: [obsidian/architecture, domain/bills]
+---
+
 # ⚖️ Integración Fiscal (AFIP / ARCA) y Notas de Crédito
+
+> **Mapa neuronal:** **Módulo:** [bills](../README.md) | **Relacionados:** [afip](../../afip/README.md) · [wsaa_soap_protocol](../../afip/docs/wsaa_soap_protocol.md) · [sales](../../sales/README.md) · [payments](../../payments/README.md)
 
 Este documento detalla el diseño técnico de la integración fiscal de **BULONERA ERP** con la AFIP (Administración Federal de Ingresos Públicos), cubriendo la emisión asíncrona de facturas electrónicas y el flujo de anulación mediante Notas de Crédito.
 
@@ -51,7 +63,7 @@ El sistema traduce automáticamente las condiciones locales a los códigos reque
 
 ## 🚫 Flujo de Anulación Automática (Nota de Crédito)
 
-Cuando un operador decide anular una venta o una factura ya autorizada por la AFIP mediante [anular_factura_y_venta](file:///c:/Users/frank/Desktop/BULONERA_ERP/bills/services.py#L377-L506), se activa el siguiente flujo transaccional:
+Cuando un operador decide anular una venta o una factura ya autorizada por la AFIP mediante [anular_factura_y_venta](../services.py#L377-L506), se activa el siguiente flujo transaccional:
 
 1.  **Mapeo de Contra-comprobante:**
     *   Factura A (1) $\rightarrow$ Nota de Crédito A (3)

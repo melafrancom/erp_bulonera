@@ -1,4 +1,17 @@
+---
+type: app
+domain: bills
+app: bills
+status: active
+updated: 2026-12-04
+summary: "Facturación electrónica legal ARCA/AFIP, Factura A vs B (Ley 27.743), PDFs con CAE y anulaciones por Nota de Crédito."
+tags: [obsidian/app, domain/bills]
+---
+
 # 📦 Módulo Bills — Cerebro Local
+
+> **Mapa neuronal:** **Docs internas:** [afip_integration](docs/afip_integration.md) | **Módulos relacionados:** [afip](../afip/README.md) · [sales](../sales/README.md) · [customers](../customers/README.md) · [payments](../payments/README.md) · [reports](../reports/README.md)
+> **Flujos transversales (local):** `_COMMUNITY_Electronic Invoicing and Credit Notes.md` · `_COMMUNITY_ARCA WSAA Auth and SOAP Clients.md` · `_COMMUNITY_Pricing Lists and Bidirectional Calculation.md` · `_COMMUNITY_Checking Account and Payment Allocations.md` · `_COMMUNITY_Financial PnL CashFlow and Snapshots.md`
 
 ## 🎯 Propósito
 El módulo `bills` gestiona la facturación legal y fiscal de **Bulonera Alvear**. Es el encargado de emitir facturas electrónicas, facturación directa de 0, notas de crédito desvinculadas (bonificaciones de fin de mes), procesar autorizaciones ante la AFIP (ARCA) mediante la obtención del CAE (Código de Autorización Electrónico) a través del módulo `afip`, registrar comprobantes de controladores fiscales físicos y realizar anulaciones legales mediante Notas de Crédito automáticas.
@@ -29,6 +42,7 @@ La interacción fiscal se centraliza en los siguientes servicios atómicos prote
 *   `reintentar_factura(invoice_id)`: Reintenta la emisión ante la AFIP de facturas que quedaron en estado de error o borrador.
 *   `anular_factura_y_venta(invoice_id, user)`: Ejecuta `@transaction.atomic` con lock pesimista sobre `Invoice` (`select_for_update()`) para evitar dobles Notas de Crédito en ARCA, cancela la venta (devolviendo stock) y libera los pagos asignados.
 *   `register_manual_ticket(sale, user, punto_venta, numero_ticket, tipo_comprobante)`: Registra comprobantes emitidos por hardware controlador fiscal físico (omitiendo la comunicación digital con AFIP).
+*   `get_next_ticket_number`: Helper transaccional para obtener el próximo número correlativo interno en comprobantes/tickets manuales.
 
 ## 📜 Normativa y Diferenciación Factura A vs Factura B (ARCA / AFIP)
 De acuerdo a la **Ley de Impuesto al Valor Agregado (Art. 39)** y las **Resoluciones Generales AFIP 1415 y 5003**:

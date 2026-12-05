@@ -1,4 +1,17 @@
+---
+type: app
+domain: procurement
+app: expenses
+status: active
+updated: 2026-12-04
+summary: "Gastos operativos (OPEX), categorización presupuestaria, IVA compras y distinción entre devengado y pagado."
+tags: [obsidian/app, domain/procurement]
+---
+
 # 📦 Módulo Expenses — Cerebro Local
+
+> **Mapa neuronal:** **Docs internas:** [accrual_vs_cash_accounting](docs/accrual_vs_cash_accounting.md) | **Módulos relacionados:** [suppliers](../suppliers/README.md) · [reports](../reports/README.md) · [common](../common/README.md)
+> **Flujos transversales (local):** `_COMMUNITY_Suppliers Procurement and OPEX Expenses.md` · `_COMMUNITY_Financial PnL CashFlow and Snapshots.md`
 
 ## 🎯 Propósito
 El módulo `expenses` registra y clasifica todos los gastos operativos (OPEX) de **Bulonera Alvear**. Sirve como el motor alimentador de reportes financieros clave. Permite discriminar el IVA de los gastos, asociar egresos a proveedores del sistema, programar gastos recurrentes (como alquileres mensuales) y establecer una distinción estricta entre la fecha del gasto (devengamiento) y la fecha de pago (efectivización de caja).
@@ -18,7 +31,7 @@ El módulo `expenses` registra y clasifica todos los gastos operativos (OPEX) de
 *   `Expense.clean()`: Valida la consistencia matemática:
     $$\text{amount\_total} \approx \text{amount\_neto} + \text{amount\_iva} \pm \$0.01$$
     Valida la coherencia financiera: si el gasto se marca como pagado (`is_paid=True`), exige obligatoriamente la fecha del pago (`payment_date`). Auto-asigna el período contable.
-*   `ExpenseService.get_opex_summary()`: Agrega `amount_neto` (sin IVA) por categoría de gasto devengado para asegurar consistencia contable exacta con `reports.PnLService._compute_opex`.
+*   `ExpenseService.get_opex_summary()`: Agrega `amount_neto` (sin IVA) por categoría de gasto devengado para asegurar consistencia contable exacta con `ProfitAndLossService._compute_opex`.
 *   `ExpenseService.delete_expense()`: Adquiere bloqueo pesimista `select_for_update()` e impide el borrado (soft o hard) de gastos marcados como pagados (`is_paid=True`) para proteger la integridad del Flujo de Caja.
 *   `ExpenseService.mark_as_paid()` / `update_expense()`: Protegidos con `select_for_update()` bajo transacciones atómicas para prevenir condiciones de carrera.
 

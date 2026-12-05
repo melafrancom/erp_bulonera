@@ -1,4 +1,17 @@
+---
+type: app
+domain: common
+app: common
+status: active
+updated: 2026-12-04
+summary: "Infraestructura transversal: BaseModel con soft-delete, AuditLog inmutable, ModulePermission, AuditMixin y utilidades."
+tags: [obsidian/app, domain/common]
+---
+
 # 📦 Módulo Common — Cerebro Local
+
+> **Mapa neuronal:** **Docs internas:** [base_model_audit](docs/base_model_audit.md) | **Módulos relacionados:** [api](../api/README.md) · [core](../core/README.md) · [customers](../customers/README.md) · [payments](../payments/README.md)
+> **Flujos transversales (local):** `_COMMUNITY_BaseModel Immutable Audit and API Envelope.md` · `_COMMUNITY_Auth RBAC and Module Permissions.md` · `_COMMUNITY_Customer Tax and Padron ARCA Sync.md`
 
 ## 🎯 Propósito
 El módulo `common` provee la infraestructura transversal básica y los estándares arquitectónicos compartidos por todas las aplicaciones de **BULONERA ERP**. Define la clase base abstracta de persistencia (`BaseModel`), el registro de auditoría inmutable (`AuditLog`), clases de control de permisos de acceso en DRF (`ModulePermission`), decoradores de sistema (`@audit_log`), middlewares globales y utilidades generales del proyecto.
@@ -18,6 +31,7 @@ El módulo `common` provee la infraestructura transversal básica y los estánda
 *   `ModulePermission`: Permiso global basado en roles y flags del usuario (bypassea a admins, restringe a Safe Methods para viewers y delega en flags `can_manage_*` para operadores).
 *   `@audit_log`: Decorador que intercepta las vistas para registrar automáticamente en `logs/audit.log` el usuario, método HTTP, ruta, dirección IP, código de estado y errores arrojados.
 *   `format_quantity(amount)` / `format_currency(amount)`: Utilidades transversales en `common/utils.py` para formatear valores monetarios y cantidades respetando la convención argentina (enteros limpios sin decimales innecesarios como `20` o `1.500`, y decimales con coma como `2,5` o `0,75`).
+*   `compute_running_balance` (`common/services/account_statement.py`): Función utilitaria pura para calcular saldos acumulados corridos en estados de cuenta corriente.
 
 ## 🌐 Vistas y APIs
 Este módulo no provee endpoints directos ni vistas de negocio. Provee middlewares y clases base que interceptan y formatean el comportamiento de las vistas de todo el ERP.

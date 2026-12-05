@@ -1,4 +1,16 @@
+---
+type: architecture
+domain: core
+apps: [core, workspace, common]
+status: active
+updated: 2026-12-02
+summary: "Jerarquía de roles RBAC, ModulePermission y liberación de identificadores tras borrado lógico de usuarios."
+tags: [obsidian/architecture, domain/core]
+---
+
 # 🔑 Matriz de Roles y Liberación de Identificadores
+
+> **Mapa neuronal:** **Módulo:** [core](../README.md) | **Relacionados:** [common](../../common/README.md) · [base_model_audit](../../common/docs/base_model_audit.md) · [workspace](../../workspace/README.md) · [SecurityChecklist](../../SecurityChecklist.md)
 
 Este documento detalla el control de acceso en **BULONERA ERP**, explicando la jerarquía de roles, la matriz de permisos de seguridad y el comportamiento del borrado lógico de usuarios para liberar credenciales.
 
