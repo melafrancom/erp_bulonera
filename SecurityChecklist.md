@@ -3,7 +3,7 @@ type: ops
 domain: infra
 apps: [deployment, scripts, erp_crm_bulonera, afip, core]
 status: active
-updated: 2026-12-02
+updated: 2026-12-05
 summary: "Manual operativo de seguridad VPS, SSH Ed25519, UFW, Fail2ban, Redis, Celery, MariaDB y backups cifrados AES-256-CBC."
 tags: [obsidian/ops, domain/infra]
 ---
@@ -598,8 +598,23 @@ curl -vvv https://erp.buloneraalvear.online/ 2>&1 | grep "TLS\|SSL"
 ### Verificaciones críticas
 
 ```bash
-# Permisos del .env (debe ser 600 — solo legible por el dueño)
-stat -c "%a" /var/www/erp/src/.env
+# Permisos del .env (debe ser 600 — solo legible por el dueño) y ausencia de residuos .env.save
+stat -c "%U:%G %a %n" /var/www/erp/src/.env
+ls -la /var/www/erp/src/.env.save 2>/dev/null || echo "✅ Sin archivo residual .env.save"
+
+# Permisos de certificados AFIP/ARCA (750 dirs, 440 archivos bajo ubuntu:erp-certs; cero acceso público)
+stat -c "%U:%G %a %n" /var/www/erp/src/afip/certs /var/www/erp/src/afip/certs/homologacion /var/www/erp/src/afip/certs/produccion
+stat -c "%U:%G %a %n" /var/www/erp/src/afip/certs/*/*
+
+# Validar lectura efectiva desde los contenedores del ERP (no debe fallar tras endurecer a 750/440)
+docker exec erp_web test -r /app/afip/certs/produccion/certificado_con_clave_produccion.pem && echo "✅ erp_web lee certificado OK"
+docker exec erp_celery_worker test -r /app/afip/certs/produccion/certificado_con_clave_produccion.pem && echo "✅ erp_celery_worker lee certificado OK"
+
+# Permisos de claves privadas AFIP (700 directorio, 400 archivos .key)
+stat -c "%U:%G %a %n" /var/www/erp/src/afip/keys /var/www/erp/src/afip/keys/*/*.key
+
+# Verificar que no existan archivos propiedad de root en el checkout excluyendo afip/certs
+find /var/www/erp/src -path /var/www/erp/src/afip/certs -prune -o -user root -ls
 
 # Permisos de la clave de cifrado de backups (debe ser 400 — solo root)
 sudo stat -c "%a" /root/.backup_vault_key
@@ -634,7 +649,7 @@ Todos los scripts de servidor están documentados en detalle en `docs/infra/scri
 |---|---|---|---|
 | `backup_databases.sh` | `~/backup_databases.sh` | `sudo ~/backup_databases.sh` | Backup cifrado AES-256 de `buloneraalvearDB` y `erp_db` con checksums SHA-256 |
 | `erp_status.sh` | `~/erp_status.sh` | `sudo ~/erp_status.sh` | Diagnóstico rápido: Docker, HTTP, disco, RAM, Redis, Celery, DB, logs |
-| `deploy_erp.sh` | `~/deploy_erp.sh` | `sudo ~/deploy_erp.sh` | Deploy completo: `git pull` + `build` + `migrate` + `collectstatic` + `restart` |
+| `deploy_erp.sh` | `/usr/local/bin/deploy_erp.sh` | `deploy_erp.sh` (sin `sudo`) | Deploy seguro: guardrail anti-root (`EUID -eq 0`), `.env` `600`, rama `main`, `git pull --ff-only` + `build` + `migrate` + `collectstatic` + `restart` |
 | `ols-open` | `/usr/local/bin/ols-open` | `sudo ols-open [min]` | Abrir puerto 7080 temporalmente con auto-cierre (default 60 min) |
 | `ols-close` | `/usr/local/bin/ols-close` | `sudo ols-close` | Cerrar puerto 7080 inmediatamente |
 
@@ -699,8 +714,9 @@ df -h /
 # 13. Espacio de backups
 du -sh /var/backups/databases/
 
-# 14. Permisos del .env y la vault key
-stat -c "%a" /var/www/erp/src/.env
+# 14. Permisos del .env, certificados AFIP/ARCA y la vault key
+stat -c "%U:%G %a %n" /var/www/erp/src/.env
+stat -c "%U:%G %a %n" /var/www/erp/src/afip/certs /var/www/erp/src/afip/certs/produccion /var/www/erp/src/afip/certs/produccion/*.pem
 sudo stat -c "%a" /root/.backup_vault_key
 ```
 
@@ -708,4 +724,4 @@ La revisión periódica comprueba el backup existente; no genera uno nuevo autom
 
 ---
 
-*Última revisión documental: Octubre 2026. Las configuraciones del VPS deben comprobarse en el servidor; esta fecha no certifica el estado actual del host.*
+*Última revisión documental: Diciembre 2026. Las configuraciones del VPS deben comprobarse en el servidor; esta fecha no certifica el estado actual del host.*

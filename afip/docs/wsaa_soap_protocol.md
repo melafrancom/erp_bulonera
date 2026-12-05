@@ -3,7 +3,7 @@ type: architecture
 domain: afip
 apps: [afip, bills]
 status: active
-updated: 2026-12-03
+updated: 2026-12-05
 summary: "Protocolo de autenticación WSAA, firma PKCS#7, WSDLs estáticos locales, endpoints ARCA y bitácora inmutable LogARCA."
 tags: [obsidian/architecture, domain/afip]
 ---
@@ -86,7 +86,7 @@ El ERP consume los servicios SOAP de ARCA sin dependencias pesadas (como Zeep), 
 | **WSFEv1 (`service.asmx`)** | `https://wswhomo.afip.gov.ar/wsfev1/service.asmx` | `https://servicios1.afip.gov.ar/wsfev1/service.asmx` |
 | **Padrón A5 (`getPersona_v2`)** | `https://awshomo.afip.gov.ar/sr-padron/webservices/personaServiceA5` | `https://aws.afip.gov.ar/sr-padron/webservices/personaServiceA5` |
 
-*   **Topología de Certificados en Producción (`punto_venta=5`, vigencia `2026-05-07` a `2028-05-06`):** En el host VPS residen bajo `/var/www/erp/src/afip/certs/produccion/certificado_con_clave_produccion.pem` y `/var/www/erp/src/afip/keys/produccion/` (`chmod 700` en directorios, `chmod 400` en `.pem`/`.crt`), montados en solo lectura dentro del contenedor Docker en `/app/afip/certs/produccion/certificado_con_clave_produccion.pem`.
+*   **Topología de Certificados en Producción (`punto_venta=5`, vigencia `2026-05-07` a `2028-05-06`):** En el host VPS residen bajo `/var/www/erp/src/afip/certs/produccion/certificado_con_clave_produccion.pem` (`ubuntu:erp-certs`, `chmod 750` en directorios `certs/`, `homologacion/` y `produccion/`, `chmod 440` en archivos `.pem`/`.crt`/`.csr`, accesible en `:ro` para `appuser` UID `1000` + `group_add: "1002"` `erp-certs` en `erp_web`/`erp_celery_worker` y bloqueado para `www-data`/otros) y `/var/www/erp/src/afip/keys/produccion/` (`chmod 700` en directorios, `chmod 400` en claves privadas `.key`). Dentro del contenedor Docker se montan en solo lectura en `/app/afip/certs/produccion/certificado_con_clave_produccion.pem`.
 *   **Verificación y Troubleshooting OpenSSL:**
     *   Vigencia del certificado: `openssl x509 -in cert.pem -noout -dates`
     *   Correspondencia certificado ↔ clave privada: comparar `openssl x509 -in cert.pem -noout -pubkey | md5sum` contra `openssl pkey -in key.pem -pubout | md5sum`.
