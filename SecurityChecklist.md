@@ -324,23 +324,24 @@ El script usa **AES-256-CBC + PBKDF2** (100.000 iteraciones) y genera un checksu
 
 | Archivo | Ubicación | Descripción |
 |---|---|---|
-| **Script de backup** | `~/backup_databases.sh` | Ejecuta dump + compresión + cifrado + checksum + shred + rotación |
-| **Clave de cifrado** | `/root/.backup_vault_key` | Clave maestra AES-256 (permisos `0400`, solo root) |
-| **Backups cifrados** | `/var/backups/databases/<DB>/` | Archivos `.sql.gz.enc` + `.sha256` |
+| **Script de backup** | `/usr/local/bin/backup_databases.sh` | `root:root` `0755`, `umask 077`; dump + gzip + AES-256 + SHA-256 + `shred` + sync `rclone` a `gdrive-backups` |
+| **Clave de cifrado** | `/root/.backup_vault_key` | Clave maestra AES-256 (permisos `0400`, solo `root`) |
+| **Configuración `rclone`** | `/root/.config/rclone/rclone.conf` | Credenciales OAuth de Google Drive para `gdrive-backups` (permisos `0600`, solo `root`) |
+| **Backups cifrados** | `/var/backups/databases/<DB>/` | Directorio `0700`; archivos `.sql.gz.enc` + `.sha256` en `0600` (`root:root`) |
+| **Log y cron diario** | `/var/log/backup_databases.log` | Cron `root` (`0 6 * * *`, 03:00 ART); archivo de log `0600` |
 
 ### Generar un backup bajo demanda
 
-⚠️ Esta operación lee las bases de datos de producción y crea archivos en `/var/backups`; requiere autorización y espacio disponible.
+⚠️ Esta operación lee las bases de datos de producción, crea archivos en `/var/backups` y sincroniza con Google Drive; requiere autorización y espacio disponible.
 
 ```bash
-sudo ~/backup_databases.sh
+sudo backup_databases.sh
 ```
 
 ### Verificar integridad del último backup
 
 ```bash
-cd /var/backups/databases/erp_db/
-sha256sum -c $(ls -t *.sha256 | head -1)
+sudo sh -c 'cd /var/backups/databases/erp_db/ && sha256sum -c "$(ls -t *.sha256 | head -1)"'
 # Resultado esperado: OK
 ```
 
@@ -349,11 +350,11 @@ sha256sum -c $(ls -t *.sha256 | head -1)
 > 🛑 La restauración sobrescribe datos de producción. No la ejecutes como verificación rutinaria. Requiere autorización explícita, confirmar base y archivo objetivo, validar checksum, respaldar el estado actual y acordar ventana de mantenimiento. Usa una ubicación temporal accesible solo por root y elimina el SQL descifrado al terminar. El ejemplo siguiente ilustra el orden de pasos; debe adaptarse al procedimiento aprobado del servidor.
 
 ```bash
-# 1. Listar backups disponibles
-ls -lh /var/backups/databases/erp_db/*.enc
+# 1. Listar backups disponibles (requiere sudo por directorio 0700)
+sudo ls -lh /var/backups/databases/erp_db/*.enc
 
 # 2. Verificar integridad SHA-256
-sha256sum -c /var/backups/databases/erp_db/*.sha256
+sudo sh -c 'cd /var/backups/databases/erp_db/ && sha256sum -c *.sha256'
 
 # 3. Preparar carpeta temporal privada (solo root)
 sudo install -d -m 700 /root/erp-restore
@@ -384,14 +385,14 @@ sudo rmdir /root/erp-restore
 
 ```bash
 # Ver todos los backups con fecha y tamaño
-ls -lh /var/backups/databases/erp_db/
-ls -lh /var/backups/databases/buloneraalvearDB/
+sudo ls -lh /var/backups/databases/erp_db/
+sudo ls -lh /var/backups/databases/buloneraalvearDB/
 
 # Espacio total usado por backups
-du -sh /var/backups/databases/
+sudo du -sh /var/backups/databases/
 
 # Localizar archivos vacíos para revisión manual (no borra nada)
-find /var/backups/databases/ -type f -size 0 -print
+sudo find /var/backups/databases/ -type f -size 0 -print
 ```
 
 No borres backups automáticamente por tamaño cero sin inspeccionar el archivo, su checksum y la política de retención.
@@ -616,15 +617,19 @@ stat -c "%U:%G %a %n" /var/www/erp/src/afip/keys /var/www/erp/src/afip/keys/*/*.
 # Verificar que no existan archivos propiedad de root en el checkout excluyendo afip/certs
 find /var/www/erp/src -path /var/www/erp/src/afip/certs -prune -o -user root -ls
 
-# Permisos de la clave de cifrado de backups (debe ser 400 — solo root)
+# Permisos de la clave de cifrado de backups, rclone.conf y bóveda local (solo root)
 sudo stat -c "%a" /root/.backup_vault_key
+sudo stat -c "%U:%G %a %n" /root/.config/rclone/rclone.conf /var/backups/databases /var/log/backup_databases.log
+
+# Confirmar cron diario de backup en root y ausencia de @reboot inseguros sobre afip/certs
+sudo crontab -l
 
 # Espacio en disco del servidor
 df -h /
 df -h /var/www/erp/
 
 # Espacio usado por backups
-du -sh /var/backups/databases/
+sudo du -sh /var/backups/databases/
 
 # Espacio usado por logs
 du -sh /var/www/erp/logs/
@@ -647,7 +652,7 @@ Todos los scripts de servidor están documentados en detalle en `docs/infra/scri
 
 | Script | Ubicación | Ejecución | Función |
 |---|---|---|---|
-| `backup_databases.sh` | `~/backup_databases.sh` | `sudo ~/backup_databases.sh` | Backup cifrado AES-256 de `buloneraalvearDB` y `erp_db` con checksums SHA-256 |
+| `backup_databases.sh` | `/usr/local/bin/backup_databases.sh` | `sudo backup_databases.sh` (cron `root` `0 6 * * *`) | Backup cifrado AES-256 (`umask 077`, `0600`) de `buloneraalvearDB` y `erp_db`, SHA-256 y sync `rclone` a Google Drive |
 | `erp_status.sh` | `~/erp_status.sh` | `sudo ~/erp_status.sh` | Diagnóstico rápido: Docker, HTTP, disco, RAM, Redis, Celery, DB, logs |
 | `deploy_erp.sh` | `/usr/local/bin/deploy_erp.sh` | `deploy_erp.sh` (sin `sudo`) | Deploy seguro: guardrail anti-root (`EUID -eq 0`), `.env` `600`, rama `main`, `git pull --ff-only` + `build` + `migrate` + `collectstatic` + `restart` |
 | `ols-open` | `/usr/local/bin/ols-open` | `sudo ols-open [min]` | Abrir puerto 7080 temporalmente con auto-cierre (default 60 min) |
@@ -706,18 +711,19 @@ sudo tail -n 20 /var/log/fail2ban.log | grep Ban
 
 ```bash
 # 11. Verificar integridad del último backup cifrado
-cd /var/backups/databases/erp_db/ && sha256sum -c $(ls -t *.sha256 | head -1)
+sudo sh -c 'cd /var/backups/databases/erp_db/ && sha256sum -c "$(ls -t *.sha256 | head -1)"'
 
 # 12. Espacio en disco
 df -h /
 
 # 13. Espacio de backups
-du -sh /var/backups/databases/
+sudo du -sh /var/backups/databases/
 
-# 14. Permisos del .env, certificados AFIP/ARCA y la vault key
+# 14. Permisos del .env, certificados AFIP/ARCA, vault key y rclone.conf
 stat -c "%U:%G %a %n" /var/www/erp/src/.env
 stat -c "%U:%G %a %n" /var/www/erp/src/afip/certs /var/www/erp/src/afip/certs/produccion /var/www/erp/src/afip/certs/produccion/*.pem
 sudo stat -c "%a" /root/.backup_vault_key
+sudo stat -c "%a" /root/.config/rclone/rclone.conf
 ```
 
 La revisión periódica comprueba el backup existente; no genera uno nuevo automáticamente. Para un backup bajo demanda, usa la sección 7 y el procedimiento autorizado.
