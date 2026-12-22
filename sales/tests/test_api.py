@@ -191,3 +191,44 @@ class TestQuoteAPI:
         item_data = response.data['items'][0]
         assert item_data['producto_nombre_override'] == 'Arandela Especial Cotizada'
         assert item_data['display_name'] == 'Arandela Especial Cotizada'
+
+    def test_quote_pdf_action_returns_real_pdf_attachment(self, authenticated_client, quote, product):
+        """GET /api/v1/sales/quotes/{id}/pdf/ devuelve PDF real descargable."""
+        from sales.models import QuoteItem
+
+        QuoteItem.objects.create(
+            quote=quote,
+            product=product,
+            quantity=2,
+            unit_price=Decimal('100.00'),
+            tax_percentage=Decimal('21.00'),
+        )
+        url = reverse('sales_api:quote-pdf', kwargs={'pk': quote.pk})
+
+        response = authenticated_client.get(url)
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response['Content-Type'] == 'application/pdf'
+        assert response['Content-Disposition'] == f'attachment; filename="Presupuesto_{quote.number}.pdf"'
+        assert response.content.startswith(b'%PDF')
+
+    def test_quote_pdf_action_supports_accept_pdf_and_cancelled_status(self, authenticated_client, quote, product):
+        """PassthroughPDFRenderer negocia Accept: application/pdf incluso si quote está cancelled."""
+        from sales.models import QuoteItem
+
+        quote.status = 'cancelled'
+        quote.save(update_fields=['status'])
+        QuoteItem.objects.create(
+            quote=quote,
+            product=product,
+            quantity=1,
+            unit_price=Decimal('50.00'),
+            tax_percentage=Decimal('21.00'),
+        )
+        url = reverse('sales_api:quote-pdf', kwargs={'pk': quote.pk})
+
+        response = authenticated_client.get(url, HTTP_ACCEPT='application/pdf')
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response['Content-Type'] == 'application/pdf'
+        assert response.content.startswith(b'%PDF')

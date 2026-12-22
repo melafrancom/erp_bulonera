@@ -79,3 +79,29 @@ def test_send_quote_email_task_success(mock_generate, quote):
     assert filename.endswith('.pdf')
     assert mimetype == 'application/pdf'
     assert content == b'%PDF-test-mock'
+
+
+@pytest.mark.django_db
+def test_generate_quote_pdf_uses_escaped_display_name_override(quote):
+    """El PDF usa display_name con escape XML y respeta discount_reason."""
+    from sales.utils import Paragraph as real_Paragraph
+
+    # Arrange
+    item = quote.items.first()
+    item.producto_nombre_override = "Bulón 1/4 & Arandela <Especial>"
+    item.discount_reason = "Promo A & B"
+    item.save()
+
+    # Act
+    with patch('sales.utils.Paragraph', wraps=real_Paragraph) as mock_paragraph:
+        pdf_buf = generate_quote_pdf(quote)
+
+    # Assert
+    assert pdf_buf.getvalue().startswith(b'%PDF')
+    rendered_texts = [call.args[0] for call in mock_paragraph.call_args_list if call.args]
+    assert any(
+        "<b>Bulón 1/4 &amp; Arandela &lt;Especial&gt;</b>" in text
+        and "(Promo A &amp; B)" in text
+        for text in rendered_texts
+    )
+    assert not any("Taladro Percutor" in text for text in rendered_texts)
