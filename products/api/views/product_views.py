@@ -13,8 +13,10 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.filters import SearchFilter, OrderingFilter
 from rest_framework.parsers import MultiPartParser, FormParser
+from rest_framework.throttling import UserRateThrottle
 from django_filters.rest_framework import DjangoFilterBackend
 
+from api.throttling import BurstThrottle
 from common.permissions import ModulePermission
 from common.mixins import AuditMixin
 from products.models import Product, Category, Subcategory, PriceList
@@ -105,6 +107,12 @@ class ProductViewSet(AuditMixin, ModelViewSet):
 
     permission_classes = [IsAuthenticated, ModulePermission]
     required_permission = 'can_manage_products'
+
+    def get_throttles(self):
+        """Apila BurstThrottle sobre UserRateThrottle en exportaciones Excel."""
+        if self.action in ('export_excel', 'export_for_web'):
+            return [UserRateThrottle(), BurstThrottle()]
+        return super().get_throttles()
 
     def get_serializer_class(self):
         """Selector dinámico de serializador."""

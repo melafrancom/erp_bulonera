@@ -4,13 +4,15 @@ API Views para exportación de reportes financieros (Excel).
 Endpoints REST que retornan archivos descargables.
 """
 from rest_framework.response import Response
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.throttling import UserRateThrottle
 from rest_framework import status
 from django.http import HttpResponse
 from datetime import datetime, date
 import logging
 
+from api.throttling import BurstThrottle
 from reports.services.export_service import ExportService
 from reports.api.views.financial_views import ReportsPermission
 
@@ -19,6 +21,7 @@ logger = logging.getLogger('api')
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated, ReportsPermission])
+@throttle_classes([UserRateThrottle, BurstThrottle])
 def pnl_export_view(request):
     """
     GET /api/v1/reports/pnl/export/?from=2026-05-01&to=2026-05-31&format=xlsx
@@ -100,6 +103,7 @@ def pnl_export_view(request):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated, ReportsPermission])
+@throttle_classes([UserRateThrottle, BurstThrottle])
 def cashflow_export_view(request):
     """
     GET /api/v1/reports/cashflow/export/?from=2026-05-01&to=2026-05-31&format=xlsx

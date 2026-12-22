@@ -5,7 +5,10 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.renderers import BaseRenderer
+from rest_framework.throttling import UserRateThrottle
 from django.db import models as django_models, transaction
+from django.http import HttpResponse
 from django.utils import timezone
 from decimal import Decimal
 
@@ -19,9 +22,25 @@ from sales.api.serializers import (
 )
 from sales.api.filters import QuoteFilter
 from sales.services import convert_quote_to_sale
+from sales.utils import generate_quote_pdf
+from api.renderers import EnvelopeRenderer
+from api.throttling import BurstThrottle
 from common.permissions import ModulePermission
 from common.mixins import AuditMixin, OwnerQuerysetMixin
 from common.decorators import audit_log
+
+
+class PassthroughPDFRenderer(BaseRenderer):
+    """Permite negociar Accept: application/pdf antes de ejecutar la acción PDF."""
+
+    media_type = 'application/pdf'
+    format = 'pdf'
+    charset = None
+    render_style = 'binary'
+
+    def render(self, data, accepted_media_type=None, renderer_context=None):
+        return data
+
 
 class QuoteViewSet(AuditMixin, OwnerQuerysetMixin, viewsets.ModelViewSet):
     """
@@ -42,6 +61,12 @@ class QuoteViewSet(AuditMixin, OwnerQuerysetMixin, viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, ModulePermission]
     required_permission = 'can_manage_quotes'
     
+    def get_throttles(self):
+        """Apila BurstThrottle sobre UserRateThrottle en acciones costosas (PDF y stats)."""
+        if self.action in ('pdf', 'stats'):
+            return [UserRateThrottle(), BurstThrottle()]
+        return super().get_throttles()
+
     def get_serializer_class(self):
         """Selector dinámico de serializador."""
         if self.action == 'retrieve':
@@ -283,27 +308,23 @@ class QuoteViewSet(AuditMixin, OwnerQuerysetMixin, viewsets.ModelViewSet):
     # ACCIONES CUSTOM - CONSULTAS
     # ========================================================================
     
-    @action(detail=True, methods=['get'])
+    @action(
+        detail=True,
+        methods=['get'],
+        renderer_classes=[PassthroughPDFRenderer, EnvelopeRenderer],
+    )
     def pdf(self, request, pk=None):
         """
-        Genera PDF del presupuesto.
-        
-        GET /api/sales/quotes/{id}/pdf/
-        
-        IMPORTANTE: En producción, esto es una Celery task.
-        Por ahora retorna URL placeholder.
+        Genera y descarga el PDF del presupuesto (comprobante Clase 'X').
+
+        GET /api/v1/sales/quotes/{id}/pdf/
         """
         quote = self.get_object()
-        
-        # TODO: Generar PDF con ReportLab/WeasyPrint/xhtml2pdf
-        # from sales.utils import generate_quote_pdf
-        # pdf_path = generate_quote_pdf(quote)
-        
-        return Response({
-            'pdf_url': f'/media/quotes/{quote.number}.pdf',
-            'quote_number': quote.number,
-            'message': '(Placeholder - implementar con ReportLab)'
-        })
+        pdf_buffer = generate_quote_pdf(quote)
+
+        response = HttpResponse(pdf_buffer.getvalue(), content_type='application/pdf')
+        response['Content-Disposition'] = f'attachment; filename="Presupuesto_{quote.number}.pdf"'
+        return response
     
     @action(detail=False, methods=['get'])
     def by_customer(self, request):

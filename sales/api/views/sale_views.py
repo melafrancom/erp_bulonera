@@ -5,6 +5,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.throttling import UserRateThrottle
 from django.db import models as django_models, transaction
 from django.utils import timezone
 from django.core.cache import cache
@@ -21,6 +22,7 @@ from sales.api.serializers import (
 )
 from sales.api.filters import SaleFilter
 from sales.services import confirm_sale, cancel_sale, move_sale_status
+from api.throttling import BurstThrottle
 from common.permissions import ModulePermission
 from common.mixins import AuditMixin, OwnerQuerysetMixin
 from common.decorators import audit_log
@@ -48,6 +50,12 @@ class SaleViewSet(AuditMixin, OwnerQuerysetMixin, viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, ModulePermission]
     required_permission = 'can_manage_sales'
     
+    def get_throttles(self):
+        """Apila BurstThrottle sobre UserRateThrottle en agregaciones de stats."""
+        if self.action == 'stats':
+            return [UserRateThrottle(), BurstThrottle()]
+        return super().get_throttles()
+
     def get_serializer_class(self):
         """Retorna el serializador según la acción."""
         if self.action == 'retrieve':
