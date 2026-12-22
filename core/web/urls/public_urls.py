@@ -28,8 +28,6 @@ urlpatterns = [
     # offline
     path('offline/', public_views.offline_view, name='offline'),
 
-    path('sw.js', public_views.serve_service_worker, name='service_worker'),
-    
     # Global Search
     path('search/', search_views.global_search_view, name='global_search'),
 ]
