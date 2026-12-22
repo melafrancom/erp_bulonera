@@ -505,6 +505,12 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'sales.check_failed_notifications',
         'schedule': crontab(hour='*/6'),
     },
+    # Purga física de UserLog y EmailLog antiguos (>90 días) — diaria a las 03:30 AM
+    'cleanup-old-db-logs': {
+        'task': 'common.tasks.cleanup_old_logs',
+        'schedule': crontab(hour=3, minute=30),
+        'kwargs': {'days': 90},
+    },
 }
 
 # ============================================================================
@@ -672,8 +678,10 @@ LOGGING = {
             'propagate': False,
         },
         'api.errors': {
-            'handlers': ['error_file', 'mail_admins'],
-            'level': 'ERROR',
+            # POR QUÉ: 4xx (WARNING desde _log_handled) van a api_file (level=INFO);
+            # error_file y mail_admins conservan level=ERROR para que 4xx NUNCA envíen email.
+            'handlers': ['api_file', 'error_file', 'mail_admins'],
+            'level': 'WARNING',
             'propagate': False,
         },
         'audit': {
@@ -698,4 +706,4 @@ LOGGING = {
 # Silenced System Checks
 # ============================================================================
 # models.W036: MariaDB no soporta indices unicos condicionales a nivel DDL (se validan por codigo)
-SILENCED_SYSTEM_CHECKS = ['models.W036']
+SILENCED_SYSTEM_CHECKS = ['models.W036']
