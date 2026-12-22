@@ -20,7 +20,7 @@ class ERPPageNumberPagination(PageNumberPagination):
 
     Query params:
         page       — Page number (1-indexed)
-        page_size  — Items per page (default 50, max 200)
+        page_size  — Items per page (default 100, max 200)
 
     Response shape (before EnvelopeRenderer wraps it):
         {
@@ -38,8 +38,8 @@ class ERPPageNumberPagination(PageNumberPagination):
                 "pagination": {
                     "count": 152,
                     "page": 1,
-                    "page_size": 50,
-                    "total_pages": 4,
+                    "page_size": 100,
+                    "total_pages": 2,
                     "next": "http://…?page=2",
                     "previous": null
                 }
