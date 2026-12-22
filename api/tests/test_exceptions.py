@@ -1,8 +1,13 @@
+import copy
+import logging
+import logging.config
 import pytest
+from django.utils.log import RequireDebugFalse
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 from api.exceptions import custom_exception_handler, _extract_message
 from common.exceptions import ValidationError as AppValidationError, ConflictError, NotFoundError
+from erp_crm_bulonera.settings import base as base_settings
 
 
 class DummyView:
@@ -90,3 +95,69 @@ class TestCustomExceptionHandler:
         assert response.data['error']['message'] == 'Error interno del servidor. Contacte soporte.'
         assert response.data['error']['details'] == {}
         assert 'traceback' not in response.data['error']['details']
+
+    def _run_with_base_logging_spies(self, settings, exc):
+        """Aplica base.LOGGING con handlers spy y devuelve los registros capturados."""
+        captured = {'api_file': [], 'error_file': [], 'mail_admins': []}
+
+        class SpyHandler(logging.Handler):
+            def __init__(self, target, level=logging.NOTSET):
+                super().__init__(level=level)
+                self.target = target
+
+            def emit(self, record):
+                captured[self.target].append(record)
+
+        log_cfg = copy.deepcopy(base_settings.LOGGING)
+        log_cfg['handlers']['api_file'] = {'class': 'logging.NullHandler', 'level': 'INFO'}
+        log_cfg['handlers']['error_file'] = {'class': 'logging.NullHandler', 'level': 'ERROR'}
+        log_cfg['handlers']['mail_admins'] = {
+            'class': 'logging.NullHandler',
+            'level': 'ERROR',
+            'filters': ['require_debug_false'],
+        }
+
+        previous_logging = copy.deepcopy(settings.LOGGING)
+        try:
+            logging.config.dictConfig(log_cfg)
+            err_logger = logging.getLogger('api.errors')
+            err_logger.handlers.clear()
+            err_logger.addHandler(SpyHandler('api_file', level=logging.INFO))
+            err_logger.addHandler(SpyHandler('error_file', level=logging.ERROR))
+
+            mail_spy = SpyHandler('mail_admins', level=logging.ERROR)
+            mail_spy.addFilter(RequireDebugFalse())
+            err_logger.addHandler(mail_spy)
+
+            settings.DEBUG = False
+            response = custom_exception_handler(exc, {'request': None, 'view': DummyView()})
+            return response, captured
+        finally:
+            logging.config.dictConfig(previous_logging)
+
+    def test_4xx_handled_error_logs_warning_to_api_file_and_never_triggers_mail_admins_or_error_file(self, settings):
+        """4xx se registra como WARNING en api_file y nunca alcanza error_file ni mail_admins."""
+        exc = DRFValidationError({'field': ['inválido']})
+
+        response, captured = self._run_with_base_logging_spies(settings, exc)
+
+        assert response.status_code == 400
+        assert len(captured['api_file']) == 1
+        assert captured['api_file'][0].levelno == logging.WARNING
+        assert response.data['error']['trace_id'] in captured['api_file'][0].getMessage()
+        assert captured['error_file'] == []
+        assert captured['mail_admins'] == []
+
+    def test_5xx_unhandled_error_logs_to_api_file_error_file_and_mail_admins_when_debug_false(self, settings):
+        """5xx no controlado con DEBUG=False llega a api_file, error_file y mail_admins."""
+        exc = RuntimeError('boom')
+
+        response, captured = self._run_with_base_logging_spies(settings, exc)
+
+        assert response.status_code == 500
+        assert len(captured['api_file']) == 1
+        assert captured['api_file'][0].levelno == logging.ERROR
+        assert len(captured['error_file']) == 1
+        assert captured['error_file'][0].levelno == logging.ERROR
+        assert len(captured['mail_admins']) == 1
+        assert captured['mail_admins'][0].levelno == logging.ERROR
