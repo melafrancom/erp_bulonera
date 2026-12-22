@@ -20,6 +20,23 @@ class CustomTokenObtainSerializer(TokenObtainPairSerializer):
     2. The response body
     """
 
+    @staticmethod
+    def _build_permissions_dict(user) -> dict:
+        """Devuelve el mapa de los 11 flags RBAC del usuario con claves cortas."""
+        return {
+            'users': user.can_manage_users,
+            'products': user.can_manage_products,
+            'customers': user.can_manage_customers,
+            'suppliers': user.can_manage_suppliers,
+            'expenses': user.can_manage_expenses,
+            'sales': user.can_manage_sales,
+            'quotes': user.can_manage_quotes,
+            'inventory': user.can_manage_inventory,
+            'payments': user.can_manage_payments,
+            'bills': user.can_manage_bills,
+            'reports': user.can_view_reports,
+        }
+
     @classmethod
     def get_token(cls, user):
         token = super().get_token(user)
@@ -27,16 +44,7 @@ class CustomTokenObtainSerializer(TokenObtainPairSerializer):
         # Custom claims
         token['role'] = user.role
         token['username'] = user.username
-        token['permissions'] = {
-            'users': user.can_manage_users,
-            'products': user.can_manage_products,
-            'customers': user.can_manage_customers,
-            'suppliers': user.can_manage_suppliers,
-            'expenses': user.can_manage_expenses,
-            'sales': user.can_manage_sales,
-            'inventory': user.can_manage_inventory,
-            'reports': user.can_view_reports,
-        }
+        token['permissions'] = cls._build_permissions_dict(user)
         return token
 
     def validate(self, attrs):
@@ -55,16 +63,7 @@ class CustomTokenObtainSerializer(TokenObtainPairSerializer):
             'first_name': self.user.first_name,
             'last_name': self.user.last_name,
             'role': self.user.role,
-            'permissions': {
-                'users': self.user.can_manage_users,
-                'products': self.user.can_manage_products,
-                'customers': self.user.can_manage_customers,
-                'suppliers': self.user.can_manage_suppliers,
-                'expenses': self.user.can_manage_expenses,
-                'sales': self.user.can_manage_sales,
-                'inventory': self.user.can_manage_inventory,
-                'reports': self.user.can_view_reports,
-            },
+            'permissions': self._build_permissions_dict(self.user),
         }
 
         return data
@@ -87,8 +86,9 @@ class UserMeSerializer(serializers.ModelSerializer):
             'can_manage_users', 'can_manage_products',
             'can_manage_customers', 'can_manage_suppliers',
             'can_manage_expenses',
-            'can_manage_sales', 'can_manage_inventory',
-            'can_view_reports',
+            'can_manage_sales', 'can_manage_quotes',
+            'can_manage_inventory', 'can_manage_payments',
+            'can_manage_bills', 'can_view_reports',
             'last_access', 'date_joined',
         ]
         read_only_fields = fields
