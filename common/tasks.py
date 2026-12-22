@@ -96,11 +96,13 @@ def cleanup_old_logs(days=90):
     try:
         from core.models import UserLog, EmailLog
         
-        deleted_user_logs = UserLog.objects.filter(
+        # POR QUÉ: QuerySet.delete() ejecuta DELETE físico (omite SoftDeleteModel.delete());
+        # usar all_objects asegura purgar también filas ya soft-deleted > days.
+        deleted_user_logs = UserLog.all_objects.filter(
             created_at__lt=cutoff_date
         ).delete()
         
-        deleted_email_logs = EmailLog.objects.filter(
+        deleted_email_logs = EmailLog.all_objects.filter(
             created_at__lt=cutoff_date
         ).delete()
         
