@@ -123,6 +123,7 @@ class NotificationModelAndServiceTests(TestCase):
         self.assertEqual(first.notification_type, 'afip_error')
         self.assertIn("0001-00000042", first.title)
         self.assertIn("CUIT del receptor", first.message)
+        self.assertEqual(first.link, "/afip/logs/")
 
     def test_notify_quote_converted(self):
         """notify_quote_converted crea notificación con nivel success."""
@@ -143,13 +144,13 @@ class NotificationModelAndServiceTests(TestCase):
         self.assertEqual(creator_notif.level, 'success')
         self.assertIn("PRE-2026-0005", creator_notif.title)
         self.assertIn("VEN-2026-0010", creator_notif.message)
+        self.assertEqual(creator_notif.link, "/sales/ventas/303/")
 
     def test_notify_payment_received(self):
         """notify_payment_received crea notificación para cobro registrado."""
-        fake_customer = MagicMock()
+        fake_customer = MagicMock(spec=['id', 'business_name'])
         fake_customer.id = 404
-        fake_customer.name = "Ferretería Central S.A."
-        fake_customer.seller = self.operator
+        fake_customer.business_name = "Ferretería Central S.A."
 
         fake_payment = MagicMock()
         fake_payment.id = 505
@@ -159,11 +160,66 @@ class NotificationModelAndServiceTests(TestCase):
         fake_payment.get_method_display.return_value = "Transferencia Bancaria"
 
         notifs = NotificationService.notify_payment_received(fake_payment)
-        self.assertTrue(len(notifs) >= 3)  # admin + manager + operator (seller)
+        self.assertEqual(len(notifs), 2)  # admin + manager
         admin_notif = Notification.objects.filter(user=self.admin, notification_type='payment_received').first()
         self.assertIsNotNone(admin_notif)
         self.assertIn("Ferretería Central", admin_notif.title)
         self.assertIn("75000.00", admin_notif.message)
+        self.assertEqual(admin_notif.link, "/customers/404/")
+
+    def test_safe_reverse_returns_fallback_on_unknown_route(self):
+        """_safe_reverse loguea WARNING y devuelve fallback ante NoReverseMatch."""
+        import logging
+
+        # POR QUÉ: settings/test.py aplica disable_existing_loggers=True; se rehabilita solo en este test.
+        svc_logger = logging.getLogger('core.services.notification_service')
+        prev_disabled = svc_logger.disabled
+        svc_logger.disabled = False
+        try:
+            with self.assertLogs('core.services.notification_service', level='WARNING') as cm:
+                result = NotificationService._safe_reverse('inexistente:ruta', fallback='/fallback/')
+        finally:
+            svc_logger.disabled = prev_disabled
+
+        self.assertEqual(result, '/fallback/')
+        self.assertTrue(any('NoReverseMatch' in msg for msg in cm.output))
+
+    def test_notify_afip_error_with_sale_id_links_to_sale_detail(self):
+        """Cuando el comprobante tiene sale_id, el link apunta a sales_web:sale_detail."""
+        from unittest.mock import patch
+
+        fake_comprobante = MagicMock()
+        fake_comprobante.id = 102
+        fake_comprobante.numero_completo = "0001-00000099"
+        fake_comprobante.error_msg = "Rechazo ARCA"
+        fake_comprobante.tipo_comprobante.nombre = "Factura A"
+        fake_comprobante.sale_id = 77
+
+        fake_sale = MagicMock()
+        fake_sale.number = "VTA-2026-0077"
+        fake_sale.created_by = self.operator
+
+        with patch('sales.models.Sale.objects.select_related') as mock_sr:
+            mock_sr.return_value.get.return_value = fake_sale
+            notifs = NotificationService.notify_afip_error(fake_comprobante)
+
+        self.assertEqual(len(notifs), 3)
+        self.assertEqual(notifs[0].link, '/sales/ventas/77/')
+
+    def test_notify_payment_received_walkin_links_to_payments_list(self):
+        """Cobro walk-in (sin cliente) usa etiqueta default y link a /payments/."""
+        fake_payment = MagicMock()
+        fake_payment.id = 506
+        fake_payment.customer = None
+        fake_payment.amount = Decimal('1200.00')
+        fake_payment.method = 'cash'
+        fake_payment.get_method_display.return_value = "Efectivo"
+
+        notifs = NotificationService.notify_payment_received(fake_payment)
+
+        self.assertEqual(len(notifs), 2)
+        self.assertIn("Cliente Walk-in", notifs[0].title)
+        self.assertEqual(notifs[0].link, "/payments/")
 
 
 class NotificationViewsAndSettingsTests(TestCase):

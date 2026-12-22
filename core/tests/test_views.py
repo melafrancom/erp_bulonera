@@ -78,6 +78,24 @@ class AuthViewsTests(TestCase):
         # Debe redirigir a login (no autenticado)
         self.assertEqual(response.status_code, 302)
 
+    def test_service_worker_served_only_at_root_and_duplicate_sw_js_removed(self):
+        """El SW se sirve únicamente en /service-worker.js y /sw.js retorna 404."""
+        sw_response = self.client.get('/service-worker.js')
+        self.assertEqual(sw_response.status_code, 200)
+        self.assertIn('application/javascript', sw_response['Content-Type'])
+        self.assertIn('charset=utf-8', sw_response['Content-Type'])
+        self.assertIn('no-store', sw_response['Cache-Control'])
+        self.assertEqual(sw_response['Service-Worker-Allowed'], '/')
+
+        dup_response = self.client.get('/sw.js')
+        self.assertEqual(dup_response.status_code, 404)
+
+    def test_password_reset_request_stub_redirects_to_login(self):
+        """El stub de recuperación de contraseña sigue disponible y redirige a login."""
+        response = self.client.get(reverse('core_web:password_reset_request'))
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, reverse('core_web:login'))
+
 
 class PublicViewsTests(TestCase):
     """Tests para vistas públicas y dashboard unificado"""
