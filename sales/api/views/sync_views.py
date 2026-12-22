@@ -5,7 +5,6 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import PermissionDenied, ValidationError as DRFValidationError
-from rest_framework.throttling import UserRateThrottle
 from django.db import transaction
 from django.utils import timezone
 from django.core.exceptions import ValidationError
@@ -17,6 +16,7 @@ import json
 # Local imports
 from sales.models import Sale, SaleItem
 from sales.api.serializers import SaleSerializer, SaleDetailSerializer
+from api.throttling import SyncThrottle
 from common.permissions import ModulePermission
 from common.mixins import AuditMixin
 from common.decorators import audit_log
@@ -27,18 +27,6 @@ logger = logging.getLogger(__name__)
 
 
 PRICE_TOLERANCE = Decimal('0.05')  # 5% de tolerancia entre precio offline y catálogo vigente
-
-
-class SyncThrottle(UserRateThrottle):
-    """
-    Rate limiter para endpoints de sincronización PWA.
-    """
-    scope = 'sync'
-
-    def get_rate(self):
-        if not self.THROTTLE_RATES:
-            return None
-        return self.THROTTLE_RATES.get(self.scope)
 
 
 class SyncViewSet(AuditMixin, viewsets.ViewSet):
