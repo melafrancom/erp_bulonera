@@ -5,6 +5,7 @@ Servicio centralizado para la generación y gestión de notificaciones internas.
 import logging
 from typing import List, Optional, Union
 from django.contrib.auth import get_user_model
+from django.urls import reverse, NoReverseMatch
 from core.models import Notification, UserPreference
 
 logger = logging.getLogger(__name__)
@@ -16,6 +17,20 @@ class NotificationService:
     Servicio encargado de emitir notificaciones internas a usuarios del sistema
     respetando sus preferencias operativas individuales.
     """
+
+    @staticmethod
+    def _safe_reverse(viewname: str, args=None, fallback: str = '') -> str:
+        """Resuelve una URL nombrada sin abortar la transacción o señal invocante."""
+        try:
+            return reverse(viewname, args=args)
+        except NoReverseMatch:
+            logger.warning(
+                "[NotificationService] NoReverseMatch para '%s' (args=%s); usando fallback '%s'",
+                viewname,
+                args,
+                fallback,
+            )
+            return fallback
 
     @staticmethod
     def notify_user(
@@ -135,11 +150,15 @@ class NotificationService:
         title = f"❌ Rechazo ARCA: {tipo_desc} {numero_comp}"
         message = f"El comprobante {numero_comp} fue rechazado por ARCA. Motivo: {error_msg}"
         
-        # Link a la venta o al detalle de AFIP
+        # Link a la venta o al monitor de logs ARCA
         if sale_id:
-            link = f"/sales/{sale_id}/"
+            link = cls._safe_reverse(
+                'sales_web:sale_detail',
+                args=[sale_id],
+                fallback=f"/sales/ventas/{sale_id}/",
+            )
         else:
-            link = f"/afip/comprobantes/{comprobante.id}/"
+            link = cls._safe_reverse('afip_web:log_list', fallback="/afip/logs/")
 
         metadata = {
             'comprobante_id': comprobante.id,
@@ -179,7 +198,11 @@ class NotificationService:
             f"El presupuesto {quote_number} fue convertido a la Venta {sale_number} "
             f"por {user_name}. Monto: ${total_amount}"
         )
-        link = f"/sales/{sale.id}/"
+        link = cls._safe_reverse(
+            'sales_web:sale_detail',
+            args=[sale.id],
+            fallback=f"/sales/ventas/{sale.id}/",
+        )
         metadata = {
             'quote_id': quote.id,
             'quote_number': quote_number,
@@ -207,13 +230,17 @@ class NotificationService:
         Destinatarios: Gerentes, Administradores y vendedor del cliente si existe.
         """
         customer = getattr(payment, 'customer', None)
-        customer_name = getattr(customer, 'name', 'Cliente Walk-in') if customer else "Cliente Walk-in"
+        customer_name = (
+            getattr(customer, 'business_name', 'Cliente Walk-in')
+            if customer
+            else "Cliente Walk-in"
+        )
         amount = getattr(payment, 'amount', 0)
         method_desc = payment.get_method_display() if hasattr(payment, 'get_method_display') else getattr(payment, 'method', '')
 
+        # POR QUÉ: Customer no tiene campo seller; se notifica solo a manager y admin
+        # para no asumir que created_by equivale al vendedor comercial actual.
         extra_users = []
-        if customer and getattr(customer, 'seller', None):
-            extra_users.append(customer.seller)
 
         title = f"💰 Cobro Registrado: {customer_name}"
         message = (
@@ -222,9 +249,13 @@ class NotificationService:
         )
         
         if customer:
-            link = f"/customers/{customer.id}/"
+            link = cls._safe_reverse(
+                'customers:customer_detail',
+                args=[customer.id],
+                fallback=f"/customers/{customer.id}/",
+            )
         else:
-            link = "/payments/"
+            link = cls._safe_reverse('payments_web:payment_list', fallback="/payments/")
 
         metadata = {
             'payment_id': payment.id,
