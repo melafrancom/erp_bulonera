@@ -10,7 +10,7 @@ tags: [obsidian/app, domain/sales]
 
 # 📦 Módulo Sales — Cerebro Local
 
-> **Mapa neuronal:** **Docs internas:** [price_calculation](docs/price_calculation.md) · [sync_architecture](docs/sync_architecture.md) · `docs/cogs_and_cost_management.md` *(local)* | **Módulos relacionados:** [common](../common/README.md) · [core](../core/README.md) · [products](../products/README.md) · [customers](../customers/README.md) · [inventory](../inventory/README.md) · [payments](../payments/README.md) · [bills](../bills/README.md) · [reports](../reports/README.md) · [static](../static/README.md)
+> **Mapa neuronal:** **Docs internas:** [price_calculation](docs/price_calculation.md) · [sync_architecture](docs/sync_architecture.md) · [cogs_and_cost_management](docs/cogs_and_cost_management.md) | **Módulos relacionados:** [common](../common/README.md) · [core](../core/README.md) · [products](../products/README.md) · [customers](../customers/README.md) · [inventory](../inventory/README.md) · [payments](../payments/README.md) · [bills](../bills/README.md) · [reports](../reports/README.md) · [static](../static/README.md)
 > **Flujos transversales (local):** `_COMMUNITY_Quote to Sale Lifecycle.md` · `_COMMUNITY_PWA Offline Sync and Conflict Resolution.md` · `_COMMUNITY_Pricing Lists and Bidirectional Calculation.md` · `_COMMUNITY_Electronic Invoicing and Credit Notes.md` · `_COMMUNITY_Checking Account and Payment Allocations.md` · `_COMMUNITY_Inventory Stock and Physical Count.md` · `_COMMUNITY_Financial PnL CashFlow and Snapshots.md`
 
 ## 🎯 Propósito
@@ -37,7 +37,7 @@ Todos los modelos heredan de `BaseModel` (`common.models`, con `SoftDeleteManage
 * **`Quote`**: Presupuesto pre-venta con `uuid` (enlace público), `number` (`PRES-YYYYMMDD-XXXXX`), `valid_until`, datos walk-in, flags de distribución (`is_printed`, `sent_via_wa`, `sent_via_email`), descuentos globales (`global_discount_type/value/reason`, `customer_segment_discount`) y totales cacheados (`_cached_*`). Expone `customer_display`, `customer_cuit_display`, `customer_iva_condition_display`, `customer_address_display`, `customer_phone_display`, `customer_email_display`, `seller_display`, `total_discounts`, `is_editable()` (`draft`, `sent`) y `can_be_converted()` (`accepted` y `valid_until >= hoy`).
 * **`QuoteItem`**: Renglón de presupuesto con `producto_nombre_override` (`display_name`), `quantity_display` y **cálculo bidireccional exclusivo** (`calculation_mode`: `price_to_total` / `total_to_price` / `manual`, `target_total`, `smart_recalculate()`, `_calculate_unit_price_from_total()`, `clean()`). Detalle matemático en [price_calculation](docs/price_calculation.md).
 * **`Sale`**: Venta comercial con `number` (`VTA-YYYYMMDD-XXXXX`), 3 máquinas de estado independientes (`status`, `payment_status`, `fiscal_status`), `payment_method` (`cash`, `debit_card`, `credit_card`, `transfer`, `check`, `account`, `other`), `is_credit_sale`, `stock_reserved_at` / `stock_reserved_by`, campos de sincronización PWA (`sync_status`, `local_id` con `UniqueConstraint` condicional `unique_local_id`, `version`, `sync_*`, `conflict_resolution`, `conflict_data`) y propiedades `total_paid`, `balance_due`, `total_cost`, `gross_profit`, `is_editable()` (`draft`), `can_be_invoiced()` (`confirmed`/`delivered` y `fiscal_status` en `not_required`/`pending`).
-* **`SaleItem`**: Renglón de venta (sin `calculation_mode` ni `target_total`) con `producto_nombre_override` (`display_name`), `quantity_display`, snapshot histórico `unit_cost` (`Decimal(16, 6)`) y ganancia `profit`. Detalle en `docs/cogs_and_cost_management.md` *(local)*.
+* **`SaleItem`**: Renglón de venta (sin `calculation_mode` ni `target_total`) con `producto_nombre_override` (`display_name`), `quantity_display`, snapshot histórico `unit_cost` (`Decimal(16, 6)`) y ganancia `profit`. Detalle en [cogs_and_cost_management](docs/cogs_and_cost_management.md).
 * **`QuoteConversion`**: Trazabilidad 1:1 (`quote`, `sale`, `converted_at`, `converted_by`, `original_quote_data`, `modifications`).
 
 ## ⚡ Servicios Críticos (`services.py`)
@@ -46,7 +46,7 @@ Toda la lógica transaccional vive en funciones atómicas con bloqueos pesimista
 * `confirm_sale(sale, user)`: Bloquea `Sale`, valida `status == 'draft'`, ítems y `balance_due >= 0`. Si `payment_method == 'account'`, bloquea `Customer` y valida cupo con `CuentaCorrienteService.validar_credito_para_venta`. Marca `status='confirmed'`, `confirmed_at` e `is_credit_sale`.
 * `move_sale_status(sale, user, new_status, delivery_notes=None)`: Avanza estrictamente `confirmed → in_preparation → ready → delivered` con lock en `Sale`. Al pasar a `ready`, llama a `InventoryService().decrease_stock_from_sale(locked_sale)`; al pasar a `delivered`, registra timestamp, autor y notas en `internal_notes`.
 * `cancel_sale(sale, user, reason)`: Anula ventas no `delivered`/`cancelled` con lock en `Sale`. Si estaba en `ready`, revierte stock vía `InventoryService().revert_stock_from_cancelled_sale`; luego realiza soft-delete de `PaymentAllocation` activas y ejecuta `PaymentService.recalculate_sale_payment_status`.
-* `update_sale_item_costs(sale, items_cost_data, user, reason="")`: Exclusivo para `admin`, `manager` o `superuser`. Bloquea `Sale` y `SaleItem`, cuantiza a 6 decimales, audita el diff en `Sale.internal_notes` (motivo sanitizado máx. 255 chars) e invalida `FinancialSnapshot(type='pnl_monthly')`. Ver `docs/cogs_and_cost_management.md` *(local)*.
+* `update_sale_item_costs(sale, items_cost_data, user, reason="")`: Exclusivo para `admin`, `manager` o `superuser`. Bloquea `Sale` y `SaleItem`, cuantiza a 6 decimales, audita el diff en `Sale.internal_notes` (motivo sanitizado máx. 255 chars) e invalida `FinancialSnapshot(type='pnl_monthly')`. Ver [cogs_and_cost_management](docs/cogs_and_cost_management.md).
 
 ## 📐 Signals (`signals.py`)
 * `assign_quote_number` / `assign_sale_number` (`pre_save`): Generan `PRES-YYYYMMDD-XXXXX` y `VTA-YYYYMMDD-XXXXX` vía `common.utils.generate_document_number` cuando `number` está vacío.
@@ -55,12 +55,12 @@ Toda la lógica transaccional vive en funciones atómicas con bloqueos pesimista
 ## ⚙️ Tareas Asíncronas (`tasks.py`), PDF/Excel y Admin
 * **`send_quote_email_task(quote_id, recipient_email=None)`**: Tarea Celery (`max_retries=3`, `default_retry_delay=60`, `soft_time_limit=90`, `time_limit=120`) que genera el PDF en memoria con `generate_quote_pdf` y envía el adjunto por correo.
 * **`check_failed_notifications_task()`**: Tarea registrada como `sales.check_failed_notifications` en `CELERY_BEAT_SCHEDULE` (`crontab(hour='*/6')`). Consulta `django_celery_results.models.TaskResult` (`FAILURE` en últimas 24h) para `sales.tasks.send_quote_email_task` y `bills.tasks.send_invoice_email_task`, y alerta a `ADMINS` vía `mail_admins`.
-* **PDF (`utils.py`):** `generate_quote_pdf(quote)` renderiza comprobante Clase 'X' en A4 con ReportLab (`"DOCUMENTO NO VÁLIDO COMO FACTURA"`).
+* **PDF (`utils.py`):** `generate_quote_pdf(quote)` renderiza comprobante Clase 'X' en A4 con ReportLab (`"DOCUMENTO NO VÁLIDO COMO FACTURA"`), usando `item.display_name` (con escape XML y orden en memoria para preservar `prefetch_related`).
 * **Excel (`web/views/export_views.py`):** `sale_list_export` y `quote_list_export` exportan los listados filtrados a `.xlsx` con `openpyxl` (soportan `?detail=1` para desglose por ítem y restringen a registros propios si no es privilegiado).
 * **Django Admin (`admin.py`):** `QuoteAdmin` (`QuoteItemInline`), `SaleAdmin` (`SaleItemInline` con `unit_cost` y `profit` read-only) y `QuoteConversionAdmin` (solo lectura).
 
 ## 🧰 Comandos de Gestión COGS (`management/commands/`)
-Runbook detallado en `docs/cogs_and_cost_management.md` *(local)*:
+Runbook detallado en [cogs_and_cost_management](docs/cogs_and_cost_management.md):
 * `audit_cogs`: Verifica `SaleItem` con `unit_cost=0` en ventas `confirmed`/`delivered`.
 * `diagnose_unit_cost`: Cuantifica ventas, ítems y revenue afectados por `unit_cost=0` o `NULL`.
 * `backfill_unit_cost [--dry-run]`: Propaga `Product.cost` hacia ítems sin costo.
@@ -71,7 +71,7 @@ Runbook detallado en `docs/cogs_and_cost_management.md` *(local)*:
 * **Filtros API (`api/filters.py`):**
   * `SaleFilter`: `date_from`, `date_to`, `customer`, `customer_name`, `total_min`, `total_max`, `status`, `origin` (`direct`|`converted`), `has_invoice`. (`SaleViewSet` también soporta `?unsynced_only=true`.)
   * `QuoteFilter`: `date_from`, `date_to`, `customer`, `customer_name`, `status`, `channel` (`printed`|`wa`|`email`).
-* **Sincronización PWA (`api/views/sync_views.py`):** `SyncThrottle` (`50/hour`, `scope='sync'`), aislamiento anti-IDOR (`created_by=request.user`), tolerancia de precios `PRICE_TOLERANCE = Decimal('0.05')` y exclusión de `status` en `client_wins`. Detalle en [sync_architecture](docs/sync_architecture.md).
+* **Sincronización PWA (`api/views/sync_views.py`):** Reutiliza `api.throttling.SyncThrottle` (`50/hour`, `scope='sync'`), aislamiento anti-IDOR (`created_by=request.user`), tolerancia de precios `PRICE_TOLERANCE = Decimal('0.05')` y exclusión de `status` en `client_wins`. Detalle en [sync_architecture](docs/sync_architecture.md).
 * **Control de Versiones (`Sale.save`):** `version` solo incrementa al modificar campos de negocio (ignora `_cached_*` y `sync_*`).
 * **Caché de Estadísticas:** `SaleViewSet.stats` cachea respuestas en Redis por 5 minutos (`sales_stats_{user_id}_{date_from}_{date_to}`).
 
@@ -85,13 +85,13 @@ Base URL: `/api/v1/sales/` (namespace `sales_api`)
   * `POST /quotes/{id}/send/` · `POST /quotes/{id}/send_email/` (encola `send_quote_email_task`)
   * `POST /quotes/{id}/mark_as_printed/` · `POST /quotes/{id}/mark_as_wa_sent/`
   * `POST /quotes/{id}/accept/` · `POST /quotes/{id}/reject/` · `POST /quotes/{id}/convert/`
-  * `GET /quotes/{id}/pdf/` *(placeholder JSON actual; PDF real servido en la vista web pública)*
-  * `GET /quotes/by_customer/?customer_id=...` · `GET /quotes/stats/`
+  * `GET /quotes/{id}/pdf/` *(PDF real descargable `attachment` vía `generate_quote_pdf` + `PassthroughPDFRenderer`; `UserRateThrottle` + `BurstThrottle`)*
+  * `GET /quotes/by_customer/?customer_id=...` · `GET /quotes/stats/` *(`UserRateThrottle` + `BurstThrottle`)*
 * **Ventas (`SaleViewSet` — `/sales/`):**
   * `GET / POST /sales/` · `GET / PUT / PATCH / DELETE /sales/{id}/` (`PUT/PATCH/DELETE` solo `draft`)
   * `POST /sales/{id}/confirm/` · `POST /sales/{id}/cancel/` · `POST /sales/{id}/move_status/`
   * `POST /sales/{id}/register_ticket/` (delega a `bills.services.register_manual_ticket`, tipos `81`/`82`/`83`)
-  * `GET /sales/pending_payment/` · `GET /sales/stats/` (caché 5 min)
+  * `GET /sales/pending_payment/` · `GET /sales/stats/` *(caché 5 min; `UserRateThrottle` + `BurstThrottle`)*
 * **Sincronización PWA (`SyncViewSet` — `/sync/`):**
   * `POST /sync/upload/` · `GET /sync/pending/?limit=50` · `POST /sync/retry/` · `POST /sync/resolve/` · `GET /sync/status/{sale_id}/` (PK entero)
 
@@ -108,10 +108,10 @@ Base URL: `/sales/` (namespace `sales_web`). Templates en `templates/sales/` (`d
 En `search_graph`, usar `file_pattern` con **glob** (ej. `"sales/services.py"`, `"sales/*"`):
 * Modelos: `Quote`, `QuoteItem`, `Sale`, `SaleItem`, `QuoteConversion` (`file_pattern="sales/models.py"`)
 * Servicios: `convert_quote_to_sale`, `confirm_sale`, `move_sale_status`, `cancel_sale`, `update_sale_item_costs` (`file_pattern="sales/services.py"`)
-* API & Filtros: `QuoteViewSet`, `SaleViewSet`, `SyncViewSet`, `SyncThrottle`, `SaleFilter`, `QuoteFilter`, `QuoteCreateSerializer`, `SaleCreateSerializer` (`file_pattern="sales/api/*"`)
+* API & Filtros: `QuoteViewSet`, `PassthroughPDFRenderer`, `SaleViewSet`, `SyncViewSet`, `SaleFilter`, `QuoteFilter`, `QuoteCreateSerializer`, `SaleCreateSerializer` (`file_pattern="sales/api/*"`)
 * Async & Exports: `send_quote_email_task`, `check_failed_notifications_task`, `generate_quote_pdf`, `sale_list_export`, `quote_list_export` (`file_pattern="sales/*"`)
 
 ## 📝 Documentación de Detalle (`docs/`)
 * [Cálculo Bidireccional de Precios](docs/price_calculation.md): Fórmulas en `QuoteItem` y descuento automático por cliente/segmento.
 * [Arquitectura de Sincronización Offline](docs/sync_architecture.md): Protocolo de colas, HTTP 200 por lote, 8 validaciones y resolución de conflictos.
-* `docs/cogs_and_cost_management.md` *(local, ignorado por `docs/` en `.gitignore`)*: `SaleItem.unit_cost`, `update_sale_item_costs`, invalidación `FinancialSnapshot` y comandos COGS.
+* [Gestión de Costos y COGS](docs/cogs_and_cost_management.md): `SaleItem.unit_cost`, `update_sale_item_costs`, invalidación `FinancialSnapshot` y comandos COGS.

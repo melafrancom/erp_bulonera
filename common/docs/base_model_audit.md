@@ -91,7 +91,7 @@ Cualquier nuevo modelo heredero de `BaseModel` con columnas `unique=True` que de
 
 | Canal | Implementación | Destino | Estado actual de uso |
 |---|---|---|---|
-| **Tabla ORM `AuditLog`** | [common/models.py](../models.py#L108) (`models.Model` append-only, `GenericForeignKey`, `changes` JSON, `ip_address`) | Tabla en MariaDB (inmutable, sin soft-delete ni registro en `common/admin.py`) | Escrita hoy desde `customers/signals.py` usando constantes de `AuditEvent` |
+| **Tabla ORM `AuditLog`** | [common/models.py](../models.py#L107) (`models.Model` append-only, `GenericForeignKey`, `changes` JSON, `ip_address`) | Tabla en MariaDB (inmutable, sin soft-delete; expuesta en Admin vía `AuditLogAdmin` de solo lectura para `is_superuser`) | Escrita hoy desde `customers/signals.py` usando constantes de `AuditEvent` |
 | **Decorador `@audit_log`** | [common/decorators.py](../decorators.py) (`get_client_ip` vía `HTTP_X_FORWARDED_FOR` o `REMOTE_ADDR`) | Logger `audit` → `logs/audit.log` (JSON con eventos `api_request`, `api_response`, `api_error`) | Aplicado en múltiples ViewSets y acciones API (`@audit_log`, `@audit_log('accion')`, `@audit_log(action='accion')`) |
 
 Formato de `changes` en `AuditLog`:

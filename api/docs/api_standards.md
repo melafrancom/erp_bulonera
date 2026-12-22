@@ -129,7 +129,7 @@ Implementado en [api/exceptions.py](../exceptions.py) y registrado en `REST_FRAM
 ## 📊 Estándar de Paginación (`ERPPageNumberPagination`)
 
 Definida en [api/pagination.py](../pagination.py) y configurada globalmente en `DEFAULT_PAGINATION_CLASS`:
-- **`page_size` por defecto:** `100` registros (prevalece sobre el docstring interno heredado que menciona `50`).
+- **`page_size` por defecto:** `100` registros (documentado en `ERPPageNumberPagination`).
 - **Parámetros de query:** `?page=1` (1-indexado) y `?page_size=N` (`page_size_query_param = 'page_size'`).
 - **Límite máximo:** `max_page_size = 200` (protección de memoria/CPU en VPS).
 - **Metadatos inyectados:** `page`, `page_size` y `total_pages` (`math.ceil(count / page_size)` si `count > 0`, o `0`).
@@ -144,9 +144,9 @@ Configurado en `erp_crm_bulonera/settings/base.py` (`DEFAULT_THROTTLE_RATES`) e 
 |---|---|---|---|
 | `anon` | `AnonRateThrottle` | `10/hour` | Global por IP (anónimos) |
 | `user` | `UserRateThrottle` | `1000/hour` | Global por usuario autenticado |
-| `login` | `LoginRateThrottle` | `5/min` | Por IP en `CustomTokenObtainView` (`core/api/views/auth_views.py`); `get_rate()` captura excepción y devuelve `None` si el scope falta en tests |
-| `sync` | `SyncThrottle` | `50/hour` | Por usuario en endpoints PWA (`/api/v1/sales/sync/`) |
-| `burst` | `BurstThrottle` | `10/hour` | Por usuario para reportes/exportaciones costosas (definido y configurado) |
+| `login` | `LoginRateThrottle` | `5/min` | Por IP en `CustomTokenObtainView` (`core/api/views/auth_views.py`); `_SafeRateThrottleMixin.get_rate()` captura `(ImproperlyConfigured, KeyError)` |
+| `sync` | `SyncThrottle` | `50/hour` | Por usuario en `SyncViewSet` (`/api/v1/sales/sync/`); `_SafeRateThrottleMixin.get_rate()` |
+| `burst` | `BurstThrottle` | `10/hour` | Por usuario, apilado con `UserRateThrottle` en 7 endpoints pesados: `QuoteViewSet.{pdf,stats}`, `SaleViewSet.stats`, `ProductViewSet.{export_excel,export_for_web}`, `reports.api.views.export_views.{pnl_export_view,cashflow_export_view}` |
 
 Ante exceso de tasa, DRF genera HTTP `429` y `custom_exception_handler` retorna:
 ```json
@@ -172,7 +172,7 @@ Implementado en [api/middleware.py](../middleware.py) y registrado en `MIDDLEWAR
 - **Correlación `X-Trace-Id`:** Si `response.data['error']['trace_id']` existe, inyecta la cabecera HTTP `X-Trace-Id`.
 - **Niveles y separación de loggers (`settings/base.py`):**
   - Logger `api` (`APILoggingMiddleware`): `INFO` (2xx/3xx), `WARNING` (4xx), `ERROR` (5xx) → `logs/api.log` (10 MB, 5 backups) + consola.
-  - Logger `api.errors` (`custom_exception_handler`): nivel `ERROR` → `error_file` + `mail_admins`. *(Los 4xx registrados como `WARNING` por `_log_handled` se filtran por el umbral `ERROR` de `api.errors`, pero quedan registrados en `logs/api.log` vía `APILoggingMiddleware`.)*
+  - Logger `api.errors` (`custom_exception_handler`): nivel `WARNING` → `handlers: ['api_file', 'error_file', 'mail_admins']`. Los `4xx` (`WARNING` en `_log_handled`) se escriben en `logs/api.log` con `trace_id`, `user_id` y clase de excepción, mientras `error_file` (`level='ERROR'`) y `mail_admins` (`level='ERROR'` + `require_debug_false`) solo reciben `5xx`.
 
 ---
 

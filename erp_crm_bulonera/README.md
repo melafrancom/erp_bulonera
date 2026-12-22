@@ -29,7 +29,7 @@ El módulo `erp_crm_bulonera` es la raíz de configuración del proyecto Django 
     *   `local.py`: Settings para desarrollo Docker local (puerto 8000, debug activo, consola de emails).
     *   `test.py`: Settings optimizados para suites de pruebas rápidas (base de datos SQLite/MariaDB en memoria, MD5 hasher para velocidad).
     *   `production.py`: Configuración para producción en VPS Hostinger (Debug desactivado, logs persistidos en host, seguridad SSL y headers HSTS).
-*   **`celery.py`**: Inicialización de la aplicación Celery, configuración de Redis como broker/cache, auto-descubrimiento de tareas (`tasks.py`) y registro centralizado del cronograma de tareas periódicas (`CELERY_BEAT_SCHEDULE` para alertas de stock bajo, resúmenes diarios e invalidación de snapshots).
+*   **`celery.py`**: Inicialización de la aplicación Celery, configuración de Redis como broker/cache, auto-descubrimiento de tareas (`tasks.py`) y registro centralizado del cronograma de tareas periódicas (`CELERY_BEAT_SCHEDULE` para renovación/reconciliación ARCA, alertas de stock bajo, snapshots financieros, correos fallidos y purga física diaria `cleanup-old-db-logs` de `UserLog`/`EmailLog` a las 03:30 AM).
 *   **`urls.py`**: Mapeador central de URLs. Divide el tráfico entre las vistas tradicionales de servidor (HTML) y la API REST (/api/v1/...).
 
 ## ⚡ Servicios de Orquestación

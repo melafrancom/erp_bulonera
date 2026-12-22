@@ -28,7 +28,7 @@ El módulo `common` provee la base transversal compartida por todas las aplicaci
 * **`TimeStampedModel`** *(abstracta)*: `id`, `created_at`, `updated_at`, `created_by`, `updated_by`.
 * **`SoftDeleteModel`** *(abstracta)*: `is_active`, `activated_at`, `deleted_at`, `deleted_by`, `delete(hard_delete=False, user=None)` (actualiza también `updated_by`) y `restore(user=None)`. *(Nota: no realiza mangling automático de campos únicos; ver [base_model_audit](docs/base_model_audit.md).)*
 * **`BaseModel`** *(abstracta)*: Combina ambas clases abstractas con `objects = SoftDeleteManager()` (`all_with_deleted()`, `deleted_only()`) y `all_objects` (manager crudo).
-* **`AuditLog`**: Bitácora inmutable append-only (`models.Model`, sin soft-delete ni registro en `common/admin.py`) con `event_type`, `timestamp`, `user`, `GenericForeignKey`, `object_repr`, `changes` (JSON) e `ip_address`. Escrita hoy desde `customers/signals.py`.
+* **`AuditLog`**: Bitácora inmutable append-only (`models.Model`, sin soft-delete, registrada en `common/admin.py` mediante `AuditLogAdmin` de solo lectura exclusivo para `is_superuser`) con `event_type`, `timestamp`, `user`, `GenericForeignKey`, `object_repr`, `changes` (JSON) e `ip_address`. Escrita hoy desde `customers/signals.py`.
 
 ## 🛡️ Seguridad, Permisos, Mixins, Excepciones y Middleware
 * **`ModulePermission` (`permissions.py`):** Control por `role` (`admin`/`manager`/`superuser` total; `viewer` solo `SAFE_METHODS`; otros roles vía `view.required_permission`). En `has_object_permission`, valida `created_by == user` o `counted_by == user` (ej. `StockCount`).
@@ -48,9 +48,9 @@ El módulo `common` provee la base transversal compartida por todas las aplicaci
 ## ⚙️ Tareas Celery (`tasks.py`), Comando CLI y Tests
 * **`send_email_task`:** Envío asíncrono de texto/HTML con backoff exponencial (`max_retries=3`).
 * **`send_template_email_task`:** Renderiza template `.html`/`.txt` y delega en `send_email_task.delay(...)` (`max_retries=2`).
-* **`cleanup_old_logs(days=90)`:** Borrado físico de `core.models.UserLog` y `EmailLog` antiguos *(no agendada actualmente en `CELERY_BEAT_SCHEDULE`)*.
+* **`cleanup_old_logs(days=90)`:** Borrado físico (`all_objects`) de `core.models.UserLog` y `EmailLog` antiguos, incluyendo filas previamente soft-deleted. Agendada en `CELERY_BEAT_SCHEDULE` como `cleanup-old-db-logs` (`crontab(hour=3, minute=30)`).
 * **Comando CLI (`management/commands/cleanup_logs.py`):** `docker-compose exec web python manage.py cleanup_logs [--days 30]` elimina archivos `*.log*` antiguos en `logs/`.
-* **Tests unitarios (`common/tests/`):** `test_account_statement.py`, `test_middleware.py`, `test_module_permissions.py`, `test_utils.py` (ejecución condicional en Docker `web`).
+* **Tests unitarios (`common/tests/`):** `test_account_statement.py`, `test_admin.py`, `test_middleware.py`, `test_module_permissions.py`, `test_tasks.py`, `test_utils.py` (ejecución condicional en Docker `web`).
 
 ## 🔎 Mapa Rápido de Símbolos (`codebase-memory-mcp`)
 En `search_graph`, usar `file_pattern` con **glob** (ej. `"common/*"`):

@@ -111,4 +111,5 @@ sequenceDiagram
 
 * **Contraseña Temporal:** generada con `secrets.token_urlsafe(12)`.
 * **Cambio Obligatorio:** `password_change_required=True`; `password_change_view` (`/password/change/`) desmarca el flag y actualiza el hash de sesión (`update_session_auth_hash`).
-* **Recuperación de contraseña (`/password/reset/`):** las vistas `password_reset_request_view` y `password_reset_confirm_view` se encuentran actualmente como stubs en desarrollo.
+* **Recuperación de contraseña (`/password/reset/`):** las vistas `password_reset_request_view` y `password_reset_confirm_view` son stubs temporales sin envío real de correo; se mantienen porque `templates/core/auth/login.html` y `templates/core/auth/password_change.html` enlazan a `core_web:password_reset_request`.
+* **Paridad API / Admin:** `CustomTokenObtainSerializer` (claves cortas en JWT y body), `UserMeSerializer` (`/api/v1/auth/me/`) y `UserAdmin` (`fieldsets` y `add_fieldsets`) exponen los 11 flags RBAC de `User`.

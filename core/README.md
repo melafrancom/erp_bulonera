@@ -37,24 +37,23 @@ Todos los modelos heredan de `BaseModel` (`common.models`, con `SoftDeleteManage
 * **`Notification`** (`db_table='core_notifications'`): Alertas internas (`afip_error`, `quote_converted`, `payment_received`, `stock_alert`, `system`), severidad (`info`, `success`, `warning`, `error`), `link`, `metadata` JSON y `mark_as_read()`.
 
 ## ⚡ Servicios, Decoradores, Tags, Forms y Admin
-* **`NotificationService` (`services/notification_service.py`):** `notify_user`, `notify_role`, `notify_afip_error`, `notify_quote_converted` y `notify_payment_received` (respeta `User.preferences`).
+* **`NotificationService` (`services/notification_service.py`):** `_safe_reverse` (captura `NoReverseMatch` para no abortar transacciones/señales), `notify_user`, `notify_role`, `notify_afip_error` (links `sales_web:sale_detail` / `afip_web:log_list`), `notify_quote_converted` (`sales_web:sale_detail`) y `notify_payment_received` (`customer.business_name`, `extra_users=[]`, links `customers:customer_detail` / `payments_web:payment_list`). Respeta `User.preferences`.
 * **`core/decorators.py`:** `manager_required`, `permission_required(perm_name)` y `ModulePermissionRequiredMixin` para vistas web y CBVs.
 * **`core/permissions.py` (Deprecado):** Solo mantiene aliases de compatibilidad (`HasPermission`, `IsSalesManager`, `IsOwnerOrManager`) apuntando a `common.permissions.ModulePermission`.
 * **`core/templatetags/core_tags.py`:** Filtros `get_item`, `replace` y `price_display` (modos `compact` y `hero` en formato monetario argentino).
 * **`core/forms.py`:** `LoginForm`, `RegistrationRequestForm`, `UserEditForm`, `UserPreferenceForm`.
-* **`core/admin.py`:** `UserAdmin`, `RegistrationRequestAdmin` y `UserLogAdmin` (acceso restringido a `is_superuser`).
+* **`core/admin.py`:** `UserAdmin` (expone los 11 flags `can_manage_*` / `can_view_reports` en `fieldsets` y `add_fieldsets`), `RegistrationRequestAdmin` y `UserLogAdmin` (acceso restringido a `is_superuser`).
 * **`core/web/views/errors.py`:** `custom_403`, `custom_404`, `custom_500` (enlazados desde `erp_crm_bulonera/urls.py`).
-* **`core/signals.py`:** Archivo presente actualmente vacío.
 
 ## 🌐 Vistas y APIs
 
 ### REST API (`core/api/urls/urls_core.py`)
 Base URL: `/api/v1/auth/` (namespace `core_api`) — *No existen endpoints `/api/v1/core/`.*
-* `POST /api/v1/auth/token/` — `CustomTokenObtainView` + `CustomTokenObtainSerializer` + `LoginRateThrottle` (`5/min`). Actualiza `last_access` e inyecta `role`, `username` y `permissions` en JWT y body.
+* `POST /api/v1/auth/token/` — `CustomTokenObtainView` + `CustomTokenObtainSerializer` (`_build_permissions_dict` con los 11 flags en claves cortas) + `LoginRateThrottle` (`5/min`). Actualiza `last_access` e inyecta `role`, `username` y `permissions` en JWT y body.
 * `POST /api/v1/auth/token/refresh/` — Rotación de refresh token con blacklist.
 * `POST /api/v1/auth/token/verify/` — Verificación de token JWT.
 * `POST /api/v1/auth/token/blacklist/` — Revocación de refresh token (logout API).
-* `GET /api/v1/auth/me/` — `MeView` + `UserMeSerializer` (`IsAuthenticated`).
+* `GET /api/v1/auth/me/` — `MeView` + `UserMeSerializer` (`IsAuthenticated`; incluye los 11 flags `can_manage_*` / `can_view_reports`).
 
 ### Vistas Web (`core/web/urls/`, namespace `core_web`)
 Templates ubicados en `templates/core/{auth,managers,notifications,public}/`, `templates/core/search_results.html` y `templates/errors/`.
@@ -63,11 +62,11 @@ Templates ubicados en `templates/core/{auth,managers,notifications,public}/`, `t
   * `GET /` (`home`: redirige a `workspace:home` si autenticado) · `GET /dashboard/` (`dashboard_view` con `DashboardService`)
   * `GET|POST /settings/` (`settings_view`: `UserEditForm` + `UserPreferenceForm`) · `GET /search/` (`global_search_view` con RBAC)
   * `GET /notifications/` · `GET /notifications/unread-count/` · `GET /notifications/recent/` · `POST /notifications/<pk>/mark-read/` · `POST /notifications/mark-all-read/`
-  * `GET /offline/` (`offline_view`) · `GET /sw.js` (`serve_service_worker`, ruta duplicada con `/service-worker.js` en raíz)
+  * `GET /offline/` (`offline_view`) — *El Service Worker se sirve únicamente desde `/service-worker.js` en `erp_crm_bulonera/urls.py`.*
 * **Autenticación (`auth_urls.py`):**
   * `GET|POST /login/` · `GET|POST /logout/` · `GET|POST /register/` · `GET /register/status/`
   * `GET /profile/` · `GET|POST /profile/edit/` · `GET|POST /password/change/` (desmarca `password_change_required`)
-  * `GET /password/reset/` y `GET /password/reset/<uidb64>/<token>/` *(stubs en desarrollo)*
+  * `GET /password/reset/` y `GET /password/reset/<uidb64>/<token>/` *(stubs sin envío de email, enlazados desde `login.html` y `password_change.html`)*
 * **Gestión de Managers (`managers_urls.py`, prefijo `/management/`):**
   * `GET /management/dashboard/` (`managers_dashboard_view`)
   * `GET /management/requests/` · `/management/requests/<request_id>/approve/` · `/management/requests/<request_id>/reject/`
