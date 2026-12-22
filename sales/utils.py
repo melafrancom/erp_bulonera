@@ -5,6 +5,7 @@ import io
 import os
 from decimal import Decimal
 from datetime import date
+from xml.sax.saxutils import escape as xml_escape
 
 from django.conf import settings
 from reportlab.pdfgen import canvas
@@ -230,12 +231,14 @@ def generate_quote_pdf(quote) -> io.BytesIO:
         Paragraph("<b>Subtotal</b>", style_comp)
     ]]
 
-    for item in quote.items.all().order_by('line_order'):
+    # PERF: ordenar en memoria para no invalidar prefetch_related('items__product')
+    for item in sorted(quote.items.all(), key=lambda i: i.line_order):
         cant = format_quantity(item.quantity)
         code = getattr(item.product, 'sku', '') or getattr(item.product, 'code', '') or '-'
-        p_name = getattr(item.product, 'name', str(item.product))
+        p_name = xml_escape(item.display_name)
         if item.discount_reason:
-            desc_p = Paragraph(f"<b>{p_name}</b><br/><font size=6 color='#64748b'>({item.discount_reason})</font>", style_item_desc)
+            desc_reason = xml_escape(item.discount_reason)
+            desc_p = Paragraph(f"<b>{p_name}</b><br/><font size=6 color='#64748b'>({desc_reason})</font>", style_item_desc)
         else:
             desc_p = Paragraph(f"<b>{p_name}</b>", style_item_desc)
         
