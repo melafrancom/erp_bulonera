@@ -3,8 +3,8 @@ type: app
 domain: api
 app: api
 status: active
-updated: 2026-12-04
-summary: "Infraestructura global DRF /api/v1/: EnvelopeRenderer, custom_exception_handler + trace_id, ERPPageNumberPagination y throttling."
+updated: 2026-12-22
+summary: "Infraestructura global DRF /api/v1/: EnvelopeRenderer, custom_exception_handler + trace_id, ERPPageNumberPagination, throttling y APILoggingMiddleware."
 tags: [obsidian/app, domain/api]
 ---
 
@@ -14,25 +14,32 @@ tags: [obsidian/app, domain/api]
 > **Flujos transversales (local):** `_COMMUNITY_BaseModel Immutable Audit and API Envelope.md` · `_COMMUNITY_Auth RBAC and Module Permissions.md` · `_COMMUNITY_PWA Offline Sync and Conflict Resolution.md`
 
 ## 🎯 Propósito
-El módulo `api` encapsula la infraestructura técnica global de la API REST expuesta mediante **Django REST Framework (DRF)**. No contiene modelos comerciales de base de datos; en su lugar, centraliza las políticas del sistema respecto al formato unificado de respuestas (JSON enveloping), el manejo global de excepciones y códigos de error impositivos/comerciales, la paginación estándar de registros, los middlewares de monitoreo de peticiones HTTP, y las restricciones de frecuencia de tráfico (throttling).
+El módulo `api` encapsula la infraestructura técnica transversal de la API REST expuesta mediante **Django REST Framework (DRF)** bajo `/api/v1/`. No define modelos ORM; centraliza la envoltura JSON estándar (`EnvelopeRenderer`), el manejo estructurado de excepciones con `trace_id`, la paginación acotada, las clases de rate limiting (`LoginRateThrottle`, `SyncThrottle`, `BurstThrottle`) y el middleware de observabilidad con redacción de PII.
 
 ## 🔗 Dependencias y Grafo
-*   **Consume de:**
-    *   Ninguno (es infraestructura del framework).
-*   **Es consumido por:**
-    *   Todas las APIs de negocio expuestas en el ERP (`sales/api/`, `inventory/api/`, `bills/api/`, `payments/api/`, etc.) para dar formato consistente a sus respuestas y aplicar políticas globales de control.
+* **Consume de:**
+  * [`common`](../common/README.md) (`common.exceptions`: `ValidationError`, `ConflictError`, `NotFoundError`, manejadas de forma transparente en `api/exceptions.py`)
+  * [`erp_crm_bulonera`](../erp_crm_bulonera/README.md) (wiring en `settings/base.py`: `REST_FRAMEWORK`, `MIDDLEWARE`, `LOGGING`; overrides en `settings/test.py`)
+* **Es consumido por:**
+  * Todas las APIs de dominio del ERP (`/api/v1/*`) de forma global vía `REST_FRAMEWORK` y `MIDDLEWARE` (`sales/api/`, `products/api/`, `customers/api/`, `inventory/api/`, `bills/api/`, `payments/api/`, `suppliers/api/`, `expenses/api/`, `afip/api/`, `reports/api/`, `workspace/api/`)
+  * [`core`](../core/README.md) (importación directa de `LoginRateThrottle` en `core/api/views/auth_views.py:CustomTokenObtainView`)
 
-## 🛠️ Componentes Clave (No-Modelos)
-Al ser un módulo puramente de infraestructura, consta de los siguientes archivos de configuración global:
-*   **`exceptions.py`**: Intercepta todos los errores no controlados (errores de validación, fallos de permisos, excepciones de base de datos) y los traduce a una respuesta estructurada JSON limpia y con códigos legibles.
-*   **`renderers.py`**: Formatea automáticamente todas las respuestas exitosas y con error en una envoltura única (Envelope JSON).
-*   **`pagination.py`**: Implementa la clase `ERPPageNumberPagination`, definiendo el tamaño de página por defecto (100 registros) y la estructura de metadatos de paginación (`count`, `next`, `previous`).
-*   **`throttling.py`**: Define el control de tasa de peticiones, implementando límites específicos de PWA Offline (`SyncThrottle`) para proteger la base de datos de picos de carga.
-*   **`middleware.py`**: Middleware de logging de peticiones REST para diagnóstico de endpoints.
+## 🛠️ Componentes Clave (5 Módulos Python)
+* **`renderers.py` (`EnvelopeRenderer`)**: Envuelve respuestas JSON exitosas en `{success: true, data, meta}` (`meta: null` en unitarias o `{pagination: {...}}` en paginadas). Omite errores (`status >= 400`) y evita doble envoltura si `'success' in data`.
+* **`exceptions.py` (`custom_exception_handler`)**: Manejador global en 3 niveles (DRF + `TOKEN_EXPIRED` → `common.exceptions` → HTTP `500` con traceback solo si `DEBUG=True`). Incluye `STATUS_TO_CODE`, `_build_error_response`, `_extract_message`, `_extract_details` y `_log_handled` (logger `api.errors`).
+* **`pagination.py` (`ERPPageNumberPagination`)**: Extiende `PageNumberPagination` con `page_size = 100`, `page_size_query_param = 'page_size'`, `max_page_size = 200`, inyectando `page`, `page_size` y `total_pages`.
+* **`throttling.py` (`LoginRateThrottle`, `SyncThrottle`, `BurstThrottle`)**: Rate limiters especializados para login JWT (`5/min` por IP, con `get_rate()` seguro para tests), sincronización PWA (`50/hour` por usuario) y endpoints pesados (`10/hour` por usuario).
+* **`middleware.py` (`APILoggingMiddleware`)**: Registra métricas de latencia (`time.monotonic()`) únicamente para `/api/*` en el logger `api` (`logs/api.log`), enmascara CUITs en path (`_redact_pii`) e inyecta cabecera HTTP `X-Trace-Id` cuando el payload de error contiene `trace_id`.
 
-## ⚡ Servicios y Middleware
-*   `custom_exception_handler(exc, context)`: Transforma excepciones del sistema (ej. Django ValidationError o fallos de conexión) en estructuras estandarizadas de API REST, logueando en `logs/api.log` con nivel `ERROR`.
-*   `EnvelopeRenderer`: Renderer que asegura que toda respuesta de DRF se devuelva con el formato de envoltura común (envelope `{success, data, meta}`).
+## ⚙️ Wiring Global y Tests
+* **`erp_crm_bulonera/settings/base.py`:** Registra `api.middleware.APILoggingMiddleware`, `DEFAULT_PAGINATION_CLASS`, `DEFAULT_RENDERER_CLASSES`, `EXCEPTION_HANDLER`, `DEFAULT_THROTTLE_RATES`, `URLPathVersioning` (`v1`), `JWTAuthentication` + `SessionAuthentication`, `IsAuthenticated`, filtros (`DjangoFilterBackend`), ISO-8601, `COERCE_DECIMAL_TO_STRING`, `drf-spectacular` (`/api/schema/`, `/api/docs/`, `/api/redoc/`) y los loggers `api` (`logs/api.log`) y `api.errors` (`error_file` + `mail_admins`).
+* **`erp_crm_bulonera/settings/test.py`:** Desactiva throttles (`DEFAULT_THROTTLE_CLASSES=[]`, rates `None`) y reemplaza `EnvelopeRenderer` por el renderer JSON estándar de DRF para tests heredados.
+* **Tests unitarios (`api/tests/`):** `test_exceptions.py`, `test_middleware.py`, `test_pagination.py`, `test_renderers.py`, `test_throttling.py` (ejecución condicional únicamente bajo pedido expreso en Docker `web`).
 
-## 📝 Documentación de Detalle
-*   [Estándares de API y Envoltura JSON](docs/api_standards.md): Estructura del payload JSON, manejo centralizado de excepciones y especificaciones técnicas de paginación.
+## 🔎 Mapa Rápido de Símbolos (`codebase-memory-mcp`)
+En `search_graph`, usar `file_pattern` con **glob** (ej. `"api/*"`):
+* Clases: `EnvelopeRenderer`, `ERPPageNumberPagination`, `APILoggingMiddleware`, `LoginRateThrottle`, `SyncThrottle`, `BurstThrottle` (`file_pattern="api/*"`, `label="Class"`)
+* Funciones: `custom_exception_handler`, `_build_error_response`, `_extract_message`, `_extract_details`, `_log_handled` (`file_pattern="api/exceptions.py"`, `label="Function"`)
+
+## 📝 Documentación de Detalle (`docs/`)
+* [Estándares de API y Envoltura JSON](docs/api_standards.md): Contrato exacto de payloads, catálogo `STATUS_TO_CODE`, paginación, throttling, loggers y redacción PII.
