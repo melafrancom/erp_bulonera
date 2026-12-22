@@ -3,90 +3,112 @@ type: architecture
 domain: core
 apps: [core, workspace, common]
 status: active
-updated: 2026-12-02
-summary: "Jerarquía de roles RBAC, ModulePermission y liberación de identificadores tras borrado lógico de usuarios."
+updated: 2026-12-22
+summary: "Jerarquía RBAC real (11 flags), ModulePermission vs decoradores web, mangling/restore de User y flujo web de RegistrationRequest."
 tags: [obsidian/architecture, domain/core]
 ---
 
 # 🔑 Matriz de Roles y Liberación de Identificadores
 
-> **Mapa neuronal:** **Módulo:** [core](../README.md) | **Relacionados:** [common](../../common/README.md) · [base_model_audit](../../common/docs/base_model_audit.md) · [workspace](../../workspace/README.md) · [SecurityChecklist](../../SecurityChecklist.md)
+> **Mapa neuronal:** **Módulo:** [core](../README.md) · [tests/README](../tests/README.md) | **Relacionados:** [common](../../common/README.md) · [base_model_audit](../../common/docs/base_model_audit.md) · [workspace](../../workspace/README.md) · [SecurityChecklist](../../SecurityChecklist.md)
 
-Este documento detalla el control de acceso en **BULONERA ERP**, explicando la jerarquía de roles, la matriz de permisos de seguridad y el comportamiento del borrado lógico de usuarios para liberar credenciales.
+Este documento detalla el control de acceso en **BULONERA ERP**, explicando la jerarquía de roles, los 11 flags granulares de `User`, el soft-delete/restore con *mangling* y el flujo real de solicitud y aprobación de cuentas.
 
 ---
 
 ## 👥 Jerarquía de Roles de Usuario
 
-El sistema cuenta con cinco roles definidos en la propiedad `User.role`. Las clases de permisos (`HasPermission`, `ModulePermission`) evalúan esta propiedad de forma jerárquica:
+El sistema define cinco roles en `User.role`. En API REST la autorización reside en `common.permissions.ModulePermission` (`core/permissions.py` está **deprecado**: `HasPermission`, `IsSalesManager` e `IsOwnerOrManager` son solo aliases). En vistas web HTML se utilizan los decoradores y mixin de `core/decorators.py` (`manager_required`, `permission_required`, `ModulePermissionRequiredMixin`).
 
 ```
   ┌────────────────────────────────────────────────────────┐
-  │                        admin                           │ (Superusuario: Bypassea todas las restricciones)
+  │                        admin                           │ (Superuser o rol admin: acceso total, 11 flags activos)
   └──────────────────────────┬─────────────────────────────┘
                              ▼
   ┌────────────────────────────────────────────────────────┐
-  │                       manager                          │ (Gerente: Permiso total de escritura/lectura comercial)
+  │                       manager                          │ (Gerente: acceso comercial total, can_manage_users=False)
   └──────────────────────────┬─────────────────────────────┘
                              ▼
   ┌────────────────────────────────────────────────────────┐
-  │                      operator                          │ (Operador de salón: Se validan sus flags can_manage_*)
+  │                      operator                          │ (Operador de salón: se evalúan sus flags can_manage_*)
   └──────────────────────────┬─────────────────────────────┘
                              ▼
   ┌────────────────────────────────────────────────────────┐
-  │                       viewer                           │ (Auditor/Visualizador: Solo métodos GET, HEAD, OPTIONS)
+  │                       viewer                           │ (Visualizador: solo métodos seguros GET, HEAD, OPTIONS)
   └──────────────────────────┬─────────────────────────────┘
                              ▼
   ┌────────────────────────────────────────────────────────┐
-  │                        user                            │ (Usuario base: Sin permisos comerciales)
+  │                        user                            │ (Usuario base: sin permisos comerciales)
   └────────────────────────────────────────────────────────┘
 ```
 
-### Flags de Permisos Específicos (`operator`)
-Para los operadores, el sistema evalúa permisos granulares en base a campos booleanos:
-*   `can_manage_sales` / `can_manage_quotes`
-*   `can_manage_inventory`
-*   `can_manage_payments` / `can_manage_bills`
-*   `can_manage_customers` / `can_manage_suppliers`
-*   `can_view_reports`
+### Los 11 Flags de Permisos en `User` (`core/models.py`)
+* `can_manage_users`
+* `can_manage_products`
+* `can_manage_customers`
+* `can_manage_sales`
+* `can_manage_quotes`
+* `can_manage_inventory`
+* `can_manage_payments`
+* `can_manage_bills`
+* `can_manage_suppliers`
+* `can_manage_expenses`
+* `can_view_reports`
+
+### Sincronización Automática (`sync_permissions_from_role()`)
+Ejecutada en `User.save()` al crear un usuario o cuando cambia su `role`:
+* **`admin`:** activa los **11** flags (`can_manage_users = True` incluido).
+* **`manager`:** activa **10** flags y fuerza `can_manage_users = False`.
+* Otros roles (`operator`, `viewer`, `user`): preservan la configuración explícita de flags.
 
 ---
 
-## 🔄 Liberación de Identificadores (Soft-Delete de Usuarios)
+## 🔄 Liberación de Identificadores (Soft-Delete y Restore de `User`)
 
-### El Problema
-Django y MariaDB exigen que el campo `username` sea único a nivel de base de datos (`unique=True`). Si un usuario llamado `vendedor1` es eliminado lógicamente (soft-delete, `deleted_at` no nulo), su registro sigue existiendo físicamente en la base de datos. Si intentáramos registrar a un nuevo usuario con el username `vendedor1`, el sistema fallaría por una violación de restricción de integridad de la base de datos.
+### Reglas de Unicidad (`User.clean()`)
+* **`username`:** `unique=True` en MariaDB (requerido por Django Auth).
+* **`email`:** sin `unique=True` a nivel de BD; su unicidad entre usuarios no eliminados (`deleted_at__isnull=True`) se valida a nivel de aplicación en `User.clean()`, formularios y `RegistrationRequest.approve()`.
 
-### La Solución: "Mangling" en `User.delete`
-Para resolver esto, el método `delete()` de `User` sobrescribe el comportamiento por defecto:
-1.  **Eliminación Lógica:** Al borrar al usuario, se calcula un prefijo dinámico:
-    $$\text{prefix} = \text{"\_\_deleted\_" + user.id + "\_"}$$
-2.  **Modificación del Identificador (Mangling):** El `username` y el `email` se reescriben anteponiendo este prefijo (ej. `vendedor1` pasa a ser `__deleted_42_vendedor1`). Esto libera inmediatamente los valores originales `vendedor1` y `vendedor@mail.com` en la base de datos.
-3.  **Restauración (`restore`):** Si un administrador decide restaurar la cuenta del usuario, el método `restore()` remueve el prefijo para recuperar las credenciales de acceso originales.
+### "Mangling" en `User.delete()`
+Al borrar lógicamente un usuario:
+1. Se calcula el prefijo: `__deleted_<pk>_` (`f"__deleted_{self.pk}_"`).
+2. Si no comienzan ya con `__deleted_`, se reescriben `username` y `email` anteponiendo ese prefijo (ej. `vendedor1` → `__deleted_42_vendedor1`), liberando ambos valores para nuevas altas sin perder historial.
+3. Invoca `super().delete(hard_delete=False, user=user, ...)`.
+
+### Validación de Colisiones en `User.restore()`
+Antes de reactivar la cuenta:
+1. Reconstruye `target_username` y `target_email` quitando el prefijo `__deleted_<pk>_`.
+2. Consulta `User.all_objects.filter(..., deleted_at__isnull=True).exclude(pk=self.pk)`.
+3. Si existe un usuario activo usando el mismo `username` o `email`, lanza `ValidationError` impidiendo la restauración.
 
 ---
 
-## 📝 Flujo de Registro y Aprobación de Cuentas
+## 📝 Flujo Web de Registro y Aprobación de Cuentas
+
+> **Nota arquitectónica:** El registro y la aprobación de `RegistrationRequest` se ejecutan **exclusivamente mediante vistas web HTML** (`core/web/urls/auth_urls.py` y `managers_urls.py`). La API REST de `core` está montada en `/api/v1/auth/` y provee únicamente autenticación JWT y perfil `/me/`.
 
 ```mermaid
 sequenceDiagram
     participant Web as Navegador Público
-    participant Admin as Panel de Aprobación
+    participant Mgmt as Panel /management/requests/
     participant DB as MariaDB
 
-    Web->>DB: POST /api/v1/core/register/ (Crea RegistrationRequest)
-    Note over DB: Estado: pending
-    Admin->>DB: RegistrationRequest.approve(user_admin)
+    Web->>DB: POST /register/ (register_request_view → RegistrationRequest)
+    Note over DB: status = 'pending'
+    Mgmt->>DB: POST /management/requests/<id>/approve/ (approve_request_view)
     
     rect rgb(240, 248, 255)
-        Note over DB: Transacción de Aprobación
-        DB->>DB: Validar unicidad de username/email activos
-        DB->>DB: Generar contraseña temporal segura
-        DB->>DB: Crear instancia de User con password_change_required=True
-        DB->>DB: Actualizar Request a estado approved
+        Note over DB: RegistrationRequest.approve(approved_by)
+        DB->>DB: Validar unicidad de username/email activos (all_objects)
+        DB->>DB: Generar clave temporal con secrets.token_urlsafe(12)
+        DB->>DB: Crear User con password_change_required=True
+        DB->>DB: Actualizar status='approved', reviewed_by, reviewed_at
     end
     
-    DB-->>Admin: Retorna usuario creado + Contraseña Temporal
+    DB-->>Mgmt: Retorna (user, temp_password) y notifica por email
+    Web->>DB: Primer login → cambio obligatorio en /password/change/
 ```
-*   **Contraseña Temporal:** Se genera utilizando `secrets.token_urlsafe(12)`.
-*   **Cambio Obligatorio:** El campo `password_change_required=True` obliga al usuario a redefinir su clave en su primer inicio de sesión mediante el endpoint `/profile/` antes de poder consumir APIs comerciales.
+
+* **Contraseña Temporal:** generada con `secrets.token_urlsafe(12)`.
+* **Cambio Obligatorio:** `password_change_required=True`; `password_change_view` (`/password/change/`) desmarca el flag y actualiza el hash de sesión (`update_session_auth_hash`).
+* **Recuperación de contraseña (`/password/reset/`):** las vistas `password_reset_request_view` y `password_reset_confirm_view` se encuentran actualmente como stubs en desarrollo.
