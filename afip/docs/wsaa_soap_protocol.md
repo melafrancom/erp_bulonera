@@ -3,8 +3,8 @@ type: architecture
 domain: afip
 apps: [afip, bills]
 status: active
-updated: 2026-12-05
-summary: "Protocolo de autenticación WSAA, firma PKCS#7, WSDLs estáticos locales, endpoints ARCA y bitácora inmutable LogARCA."
+updated: 2026-12-23
+summary: "Protocolo de autenticación WSAA, firma PKCS#7, AFIPTLSAdapter SECLEVEL=1, WSDLs estáticos de referencia, endpoints ARCA y LogARCA inmutable."
 tags: [obsidian/architecture, domain/afip]
 ---
 
@@ -12,7 +12,7 @@ tags: [obsidian/architecture, domain/afip]
 
 > **Mapa neuronal:** **Módulo:** [afip](../README.md) | **Relacionados:** [bills](../../bills/README.md) · [afip_integration](../../bills/docs/afip_integration.md) · [customers](../../customers/README.md)
 
-Este documento detalla el mecanismo de autenticación criptográfica de **BULONERA ERP** con la AFIP, cubriendo el ciclo del WSAA (Web Service de Autenticación y Autorización) y el consumo de servicios SOAP.
+Este documento detalla el mecanismo de autenticación criptográfica de **BULONERA ERP** con la AFIP / ARCA, cubriendo el ciclo del WSAA (Web Service de Autenticación y Autorización), el transporte SOAP nativo con TLS adaptado y el registro inmutable `LogARCA`.
 
 ---
 
@@ -38,42 +38,43 @@ sequenceDiagram
     participant WSAA as AFIP WSAA
     participant WSFE as AFIP WSFEv1
 
-    ERP->>ERP: Generar XML TRA (Requerimiento de Ticket)
-    ERP->>ERP: Firmar TRA usando Certificado PEM (PKCS#7 / CMS)
+    ERP->>ERP: Generar XML TRA (UTC-3 sin DST)
+    ERP->>ERP: Firmar TRA con OpenSSL CMS (PKCS#7 DER)
     ERP->>WSAA: Enviar TRA firmado (SOAP loginCms)
     WSAA->>WSAA: Validar Firma y Certificado
-    WSAA-->>ERP: Retorna Token + Sign (XML)
-    ERP->>ERP: Cachear en WSAAToken (Válido por 12 horas)
+    WSAA-->>ERP: Retorna Token + Sign (XML escapado)
+    ERP->>ERP: Cachear en WSAAToken (12h, margen 5 min)
     
-    Note over ERP: Operaciones de Facturación
-    ERP->>WSFE: Enviar Comprobante (Token + Sign + CUIT)
-    WSFE-->>ERP: Retorna CAE (Autorizado / Rechazado)
+    Note over ERP: Operaciones de Facturación / Padrón
+    ERP->>WSFE: Enviar solicitud (Token + Sign + CUIT)
+    WSFE-->>ERP: Retorna CAE / Datos Padrón
 ```
 
 1.  **Ticket de Requerimiento de Acceso (TRA):**
-    Un documento XML que especifica el CUIT emisor, el servicio destino (`wsfe`, `ws_sr_constancia_inscripcion`) y una marca temporal de vigencia.
+    `afip/clients/wsaa_client.py::generar_login_ticket_request` genera el XML `loginTicketRequest` sin declaración `<?xml ...?>`, con `uniqueId`, marcas temporales en horario de Argentina (**UTC-3** sin horario de verano) y el servicio destino (`wsfe`, `wsfe_v2` o `ws_sr_constancia_inscripcion`).
 2.  **Firma PKCS#7 (CMS):**
-    La librería de criptografía (OpenSSL) firma el XML utilizando la clave privada del emisor y genera una envoltura criptográfica (CMS).
+    `afip/clients/wsaa_client.py::firmar_xml_cms` invoca el binario del sistema `openssl cms -sign -nodetach -nosmimecap -signer <cert.pem> -outform DER` (incluyendo el certificado firmante) y codifica la salida en Base64.
 3.  **Llamada `loginCms`:**
-    Se transmite el TRA firmado en base64 mediante una solicitud SOAP. La AFIP responde con un XML que contiene un `Token` y un `Sign` (firma de la AFIP).
-4.  **Caché en Base de Datos:**
-    El token se almacena en la tabla `afip_wsaatoken`. Cada llamada a facturación invoca `WSAAToken.obtener_token_vigente()`, evitando renegociar con la AFIP si el token actual sigue vigente (expira a las 12 horas; se renueva si le quedan menos de 5 minutos de vida).
+    Se transmite el TRA firmado en Base64 mediante SOAP (`afip/clients/wsaa_client.py::construir_login_request_soap` con `escape()` vía `afip/clients/wsaa_client.py::WSAAClient.obtener_ticket_acceso`). ARCA devuelve un XML escapado dentro de `<loginCmsReturn>` con `<token>`, `<sign>` y `<expirationTime>`.
+4.  **Caché en Base de Datos y Pre-Warming:**
+    El ticket se almacena en la tabla `afip_wsaatoken` (`WSAAToken`, separado por `(cuit, servicio, ambiente)`). `afip/models.py::WSAAToken.obtener_token_vigente` reutiliza el token mientras le queden más de **5 minutos** de vida (`afip/models.py::WSAAToken.esta_vigente`). En paralelo, la tarea Celery Beat `afip/tasks.py::renovar_tokens_expirados` (cada **30 minutos**, cola `afip`) renueva proactivamente tokens cuyo vencimiento esté a **2 horas o menos**.
 
 ---
 
-## 📡 Protocolo SOAP nativo (`ElementTree` + `requests`)
+## 📡 Protocolo SOAP Nativo (`ElementTree` + `requests`) y `AFIPTLSAdapter`
 
-El ERP consume los servicios SOAP de ARCA sin dependencias pesadas (como Zeep), usando `xml.etree.ElementTree`, `requests` y el adaptador TLS 1.2 `crear_session_afip` (`afip/clients/ssl_adapter.py`) en `wsaa_client.py`, `wsfev1_client.py` y `ws_padron_client.py`:
+El ERP consume los servicios SOAP de ARCA sin dependencias pesadas (como Zeep), usando `xml.etree.ElementTree`, `xml.sax.saxutils.escape` y `requests` sobre sesiones creadas por `afip/clients/ssl_adapter.py::crear_session_afip`:
 
-*   **WSDLs Locales de Referencia:** Para evitar latencia y fallos al descargar definiciones en caliente, el repositorio empaqueta los esquemas estáticos ([wsdl.xml](../wsdl.xml) y [wsdl_padron.xml](../wsdl_padron.xml)).
-*   **Estructura del SOAP Envelope:**
-    Todas las peticiones a la API del Web Service de Facturación (WSFEv1) envían como cabecera un objeto de autorización:
+*   **Compatibilidad TLS (`afip/clients/ssl_adapter.py::AFIPTLSAdapter`):** Subclase de HTTPAdapter que configura `ctx.set_ciphers('DEFAULT:@SECLEVEL=1')` porque los servidores de ARCA/AFIP negocian llaves Diffie-Hellman de 1024 bits (rechazadas por `SECLEVEL=2` en OpenSSL 3.0+). El adaptador se monta **únicamente** en los 6 hosts `*.afip.gov.ar` (homologación y producción) manteniendo `verify=True`.
+*   **WSDLs Estáticos de Referencia:** El repositorio empaqueta los esquemas locales [wsdl.xml](../wsdl.xml) y [wsdl_padron.xml](../wsdl_padron.xml) como referencia estática offline (evitando descargas remotas); los clientes SOAP (`wsaa_client.py`, `wsfev1_client.py`, `ws_padron_client.py`) construyen y parsean los envelopes XML directamente sin leer estos archivos `.xml` en tiempo de ejecución.
+*   **Estructura del SOAP Envelope (WSFEv1):**
+    Todas las peticiones a WSFEv1 incluyen el bloque de autorización:
     ```xml
-    <FEAuthRequest>
-        <Token>string_token_wsaa</Token>
-        <Sign>string_sign_wsaa</Sign>
-        <Cuit>cuit_emisor</Cuit>
-    </FEAuthRequest>
+    <ar:Auth>
+        <ar:Token>string_token_wsaa</ar:Token>
+        <ar:Sign>string_sign_wsaa</ar:Sign>
+        <ar:Cuit>cuit_emisor</ar:Cuit>
+    </ar:Auth>
     ```
 
 ---
@@ -96,6 +97,7 @@ El ERP consume los servicios SOAP de ARCA sin dependencias pesadas (como Zeep), 
 
 ## 📜 Logs e Inmutabilidad (`LogARCA`)
 
-Cada transacción SOAP física con la AFIP se registra en la tabla `afip_logarca`.
-*   **Inmutabilidad:** No admite borrado lógico. Las filas se insertan directamente de forma física y no se editan.
-*   **Depuración:** Guarda el request XML original y la respuesta XML de AFIP. Si ocurre un fallo en los servidores de AFIP, se puede inspeccionar la respuesta exacta devuelta por el servidor (incluyendo errores SOAP de nivel HTTP 500).
+Cada transacción SOAP relevante con la AFIP se registra en la tabla `afip_logarca` (`afip/models.py::LogARCA`, hereda directamente de `models.Model`, sin soft-delete):
+*   **Tipos registrados (`TIPO_CHOICES`):** `WSAA_LOGIN`, `WSAA_ERROR`, `FE_AUTORIZAR`, `FE_ERROR` y `FE_CONSULTAR`.
+*   **Inmutabilidad:** `afip/admin.py::LogARCAAdmin` bloquea creación (`has_add_permission=False`) y eliminación manual (`has_delete_permission=False`) por compliance fiscal (RG 2485/2008).
+*   **Depuración:** Almacena `request_xml`, `response_xml`, `response_code`, `error` y vínculo opcional a `Comprobante` para inspeccionar respuestas SOAP crudas (incluyendo Faults HTTP 500).
