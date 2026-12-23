@@ -3,88 +3,84 @@ type: app
 domain: bills
 app: bills
 status: active
-updated: 2026-12-04
-summary: "Facturación electrónica legal ARCA/AFIP, Factura A vs B (Ley 27.743), PDFs con CAE y anulaciones por Nota de Crédito."
+updated: 2026-12-23
+summary: "Facturación electrónica ARCA/AFIP, facturación directa, notas de crédito, tiques manuales, PDFs RG 2485/4291 y envío asíncrono de correo."
 tags: [obsidian/app, domain/bills]
 ---
 
 # 📦 Módulo Bills — Cerebro Local
 
-> **Mapa neuronal:** **Docs internas:** [afip_integration](docs/afip_integration.md) | **Módulos relacionados:** [afip](../afip/README.md) · [sales](../sales/README.md) · [customers](../customers/README.md) · [payments](../payments/README.md) · [reports](../reports/README.md)
+> **Mapa neuronal:** **Docs internas:** [afip_integration](docs/afip_integration.md) | **Módulos relacionados:** [afip](../afip/README.md) · [sales](../sales/README.md) · [customers](../customers/README.md) · [products](../products/README.md) · [inventory](../inventory/README.md) · [payments](../payments/README.md) · [reports](../reports/README.md) · [common](../common/README.md) · [core](../core/README.md)
 > **Flujos transversales (local):** `_COMMUNITY_Electronic Invoicing and Credit Notes.md` · `_COMMUNITY_ARCA WSAA Auth and SOAP Clients.md` · `_COMMUNITY_Pricing Lists and Bidirectional Calculation.md` · `_COMMUNITY_Checking Account and Payment Allocations.md` · `_COMMUNITY_Financial PnL CashFlow and Snapshots.md`
 
 ## 🎯 Propósito
-El módulo `bills` gestiona la facturación legal y fiscal de **Bulonera Alvear**. Es el encargado de emitir facturas electrónicas, facturación directa de 0, notas de crédito desvinculadas (bonificaciones de fin de mes), procesar autorizaciones ante la AFIP (ARCA) mediante la obtención del CAE (Código de Autorización Electrónico) a través del módulo `afip`, registrar comprobantes de controladores fiscales físicos y realizar anulaciones legales mediante Notas de Crédito automáticas.
+El módulo `bills` gestiona la facturación legal de **Bulonera Alvear**: emisión electrónica sobre ventas confirmadas, facturación directa desde cero, notas de crédito desvinculadas, registro de tiques de controladores fiscales físicos, PDFs legales con CAE/QR/Code 128 (`bills/pdf.py`), envío de comprobantes por correo (`bills/tasks.py`) y anulaciones vía Nota de Crédito.
+
+Delega la autorización WSFEv1 en [afip](../afip/README.md) y resguarda la inmutabilidad fiscal (RG 2485/2008) tanto en `InvoiceAdmin` como en `InvoiceViewSet` (omitiendo `PUT`, `PATCH` y `DELETE`).
 
 ## 🔗 Dependencias y Grafo
-*   **Consume de:**
-    *   [`sales`](../sales/README.md) (para tomar como base ventas confirmadas y facturarlas, o crear ventas directas)
-    *   [`customers`](../customers/README.md) (para consultar datos fiscales del cliente y sincronizar su condición ante el IVA)
-    *   [`inventory`](../inventory/README.md) (para descontar existencias en facturación directa mediante `InventoryService`)
-    *   [`afip`](../afip/README.md) (módulo de infraestructura para la conexión física con el Web Service de AFIP WSFEv1)
-*   **Es consumido por:**
-    *   [`payments`](../payments/README.md) (para vincular alocaciones de cobros con facturas autorizadas y acreditar saldos por notas de crédito)
+* **Consume de:**
+  * [`sales`](../sales/README.md): `Sale`, `SaleItem`, `cancel_sale`.
+  * [`customers`](../customers/README.md): `Customer`, `sincronizar_condicion_iva`, `CuentaCorrienteService.validar_credito_para_venta`.
+  * [`products`](../products/README.md): `Product` y `PriceList` en facturación directa.
+  * [`inventory`](../inventory/README.md): `InventoryService.decrease_stock_from_sale`.
+  * [`payments`](../payments/README.md): `create_payment_with_allocations`, `handle_credit_note_impact`, `registrar_credito_nc_standalone`.
+  * [`afip`](../afip/README.md): `Comprobante`, `ComprobRenglon`, `ConfiguracionARCA`, `fiscal_utils`, `FacturacionService`, `emitir_comprobante_async`.
+  * [`common`](../common/README.md) y [`core`](../core/README.md): `BaseModel`, `format_quantity`, `get_company_info`, `ModulePermission`, `AuditMixin`, `ModulePermissionRequiredMixin`, `permission_required`.
+* **Es consumido por:**
+  * [`sales`](../sales/README.md): `sale_invoice`, `sale_detail` (`get_next_ticket_number`), `sale_register_ticket` / `SaleViewSet.register_ticket` y `check_failed_notifications_task`.
+  * [`payments`](../payments/README.md): `PaymentAllocation.invoice` y validación de saldo/estado.
+  * [`customers`](../customers/README.md): `CuentaCorrienteService` consulta facturas autorizadas pendientes vía `balance_due`.
+  * [`afip`](../afip/README.md): `afip/tasks.py` y `afip/signals.py` propagan estado, CAE y numeración hacia `Invoice`.
+  * [`reports`](../reports/README.md): `ProfitAndLossService`, `SalesKPIService` (`1, 6, 81, 82, 83`) y `reports/signals.py` (`pnl_monthly` y `cashflow_monthly`).
 
-## 🛠️ Modelos Clave
-*   **`Invoice`**: Documento legal emitido (Factura A/B, Nota de Débito, Nota de Crédito, Tique). Contiene snapshots de datos del cliente, montos, `cae`, `cae_vencimiento`, y campo `motivo` (para justificación comercial de Notas de Crédito standalone). Inmutable en Admin Django si está `autorizada` (RG 2485/2008). Hereda de `BaseModel` (Soft-delete: Sí).
-    *   `letra`: Propiedad que extrae la letra del comprobante ('A', 'B', 'C') según su `tipo_comprobante`.
-    *   `discrimina_iva`: Retorna `True` únicamente para comprobantes letra 'A' (Responsables Inscriptos). Para letra 'B' y 'C' retorna `False` conforme al Art. 39 de la Ley de IVA.
-*   **`InvoiceItem`**: Renglón facturado. Representa un snapshot del producto/concepto facturado con sus alícuotas de IVA (21%, 10.5%, etc.) aplicadas. El campo `producto_codigo` es inmutable para garantizar trazabilidad de inventario, mientras que `producto_nombre` es editable para descripciones personalizadas.
-    *   `precio_unitario_con_iva`: Propiedad que calcula el precio unitario final con IVA incluido (`precio_unitario * (1 + alicuota_iva / 100)`).
-    *   `subtotal_con_iva`: Retorna el subtotal de línea con IVA incluido.
-    *   `cantidad_display`: Formateo numérico estándar argentino. Hereda de `BaseModel` (Soft-delete: Sí).
+## 🛠️ Modelos Clave (`models.py`) y Admin (`admin.py`)
+* **`Invoice`** (`BaseModel` soft-delete; migraciones `0001_initial`..`0006_invoice_motivo`): FKs `sale` (`PROTECT`, `related_name='facturas'`), `comprobante_arca` (1:1 `SET_NULL`, `related_name='factura'`), `customer` (`PROTECT`), `emitida_por` (`SET_NULL`). Tipos `1/2/3` (A), `6/7/8` (B), `81/82/83` (Tiques), `85/86/87` (NC Tique); restricción `unique_invoice_number`. Estados: `borrador`, `pendiente` *(no asignado en `services.py`)*, `autorizada`, `rechazada`, `anulada`. Campos clave: `uuid`, `cae`, `cae_vencimiento`, `observaciones_afip`, `motivo`, `observaciones`, `fecha_emision`, `fecha_vto_pago`. Propiedades: `numero_completo`, `letra` (`1/2/3→'A'`, `6/7/8→'B'`, `11/12/13→'C'`, `'?'` en `81..87`), `discrimina_iva` (`letra == 'A'`), `total_paid`, `balance_due` (`abs(total)`), `payment_status`.
+* **`InvoiceItem`** (`BaseModel` soft-delete): `producto_codigo` (inmutable), `producto_nombre` (editable), `cantidad` (4 dec.), `precio_unitario` (16,6 dec., migración `0004`), `descuento`, `subtotal`, `alicuota_iva`, `monto_iva`, `total`, `numero_linea`. Propiedades: `cantidad_display`, `precio_unitario_con_iva`, `subtotal_con_iva`.
+* **`InvoiceAdmin`** (`admin.py`): `InvoiceItemInline` solo lectura; `has_delete_permission` bloquea `autorizada` (RG 2485/2008) y exige `is_superuser` en el resto.
+* **Normativa A vs B/C (Art. 39 Ley de IVA, RG 1415/5003, contexto Ley 27.743):** Factura A discrimina IVA (9 col. PDF; `27/21/10.5/5/2.5/0%`). Factura B/C omite discriminación (7 col. PDF c/IVA) e imprime *"RÉGIMEN DE TRANSPARENCIA FISCAL AL CONSUMIDOR"* con el texto del Art. 39 e *"I.V.A. Contenido Estimado (Informativo)"* (replicado en `invoice_detail.html`).
 
-## ⚡ Servicios Críticos (`services.py`)
-La interacción fiscal se centraliza en los siguientes servicios atómicos protegidos con bloqueos pesimistas (`select_for_update()`):
-*   `facturar_venta(sale, user, tipo_comprobante=None, async_emission=True, item_overrides=None)`: Ejecuta `@transaction.atomic` con lock pesimista sobre `Sale` (`select_for_update()`), previene carreras de doble emisión fiscal, aplica sobreescrituras de nombres de producto (usando `item.display_name` por defecto si no hay override puntual, manteniendo el código inmutable), genera la factura borrador y encola la autorización ante la AFIP mediante Celery.
-*   `crear_factura_directa(data, user, emitir_arca=True, async_emission=True)`: Orquesta la venta comercial directa desde 0 (crea `Sale` en estado `delivered` y `SaleItem`s con `producto_nombre_override` y snapshot de `unit_cost`), descuenta stock en inventario, valida crédito con lock pesimista sobre `Customer`, genera `Invoice`/`InvoiceItem`s con descripciones personalizadas, registra cobro automático en `Payment` (o valida crédito en cuenta corriente) y encola la emisión en ARCA.
-*   `emitir_nota_credito_standalone(data, user, emitir_arca=True, async_emission=True)`: Emite Notas de Crédito desvinculadas por descuentos o bonificaciones comerciales de fin de mes. Aplica la regla fiscal de ARCA (`CbtesAsoc` obligatorio para NC A y opcional para NC B), utiliza renglones descriptivos libres, no altera el stock físico y acredita automáticamente el saldo en la cuenta corriente del cliente vía `PaymentService.registrar_credito_nc_standalone()`.
-*   `reintentar_factura(invoice_id)`: Reintenta la emisión ante la AFIP de facturas que quedaron en estado de error o borrador.
-*   `anular_factura_y_venta(invoice_id, user)`: Ejecuta `@transaction.atomic` con lock pesimista sobre `Invoice` (`select_for_update()`) para evitar dobles Notas de Crédito en ARCA, cancela la venta (devolviendo stock) y libera los pagos asignados.
-*   `register_manual_ticket(sale, user, punto_venta, numero_ticket, tipo_comprobante)`: Registra comprobantes emitidos por hardware controlador fiscal físico (omitiendo la comunicación digital con AFIP).
-*   `get_next_ticket_number`: Helper transaccional para obtener el próximo número correlativo interno en comprobantes/tickets manuales.
+## ⚡ Servicios Críticos (`services.py`), Tareas (`tasks.py`) y PDF (`pdf.py`)
+`MAPA_CONDICION_IVA_AFIP = {'RI': 1, 'EX': 4, 'CF': 5, 'MONO': 6, 'NR': 7}`.
 
-## 📜 Normativa y Diferenciación Factura A vs Factura B (ARCA / AFIP)
-De acuerdo a la **Ley de Impuesto al Valor Agregado (Art. 39)** y las **Resoluciones Generales AFIP 1415 y 5003**:
-1. **Factura A (Responsables Inscriptos)**:
-   - Se discrimina el IVA renglón por renglón (Precio Unitario Neto, Alícuota y Subtotal s/IVA).
-   - En el cuadro de totales y en el PDF, se desglosa el Neto Gravado y el IVA liquidado por cada tasa (21%, 10.5%, etc.).
-2. **Factura B (Consumidor Final / Exentos / Monotributistas)**:
-   - **Prohibición de discriminación**: Los comprobantes entregados al cliente final expresan importes finales con IVA incluido.
-   - En la tabla de ítems del PDF se emplean 7 columnas limpias (`Código`, `Descripción`, `Cant.`, `U. Medida`, `Precio Unit.`, `% Bonif`, `Subtotal`) con valores con IVA incluido.
-   - En el cuadro de totales del PDF se suprime el Neto Gravado y el desglose de tasas, incorporando la leyenda legal obligatoria: *"Régimen de Transparencia Fiscal al Consumidor (Ley 27.743 / Art. 39 Ley de IVA). El Impuesto al Valor Agregado (I.V.A.) se encuentra incluido en los precios finales exhibidos y facturados"*.
+* `facturar_venta(sale, user, tipo_comprobante=None, async_emission=True, item_overrides=None)`: `@transaction.atomic` + `Sale.select_for_update()`; valida `can_be_invoiced()`, `payment_method`, factura previa `[1, 6]` y emisor != receptor (10069), sincroniza IVA, aplica `item_overrides`/`display_name`, crea `Invoice`/`Comprobante` (`borrador`/`BORRADOR`) y despacha `emitir_comprobante_async.delay` (antes del commit externo) o sync. Ver [afip_integration](docs/afip_integration.md).
+* `crear_factura_directa(data, user, emitir_arca=True, async_emission=True)`: `with transaction.atomic()`; crea `Sale(status='delivered')` con `ROUND_HALF_UP` y paridad `Sale._cached_*`, descuenta stock (`InventoryService.decrease_stock_from_sale`), valida crédito con `Customer.select_for_update()` (o crea `Payment` inmediato sin `invoice_id` en `borrador`) y emite fuera de la transacción. Ver [afip_integration](docs/afip_integration.md).
+* `emitir_nota_credito_standalone(data, user, emitir_arca=True, async_emission=True)`: `with transaction.atomic()`; emite NC A (`3`, `CbtesAsoc` obligatorio) o NC B (`8`, opcional) sin tocar stock, acredita `Payment(method='credit_note')` vía `PaymentService.registrar_credito_nc_standalone` antes de ARCA y despacha emisión. Ver [afip_integration](docs/afip_integration.md).
+* `reintentar_factura(invoice_id)`: reintenta sincrónicamente en ARCA facturas `borrador`/`rechazada` con `comprobante_arca`.
+* `anular_factura_y_venta(invoice_id, user)`: `@transaction.atomic` + `Invoice.select_for_update()`; emite NC sincrónica (`MAPA_NC`: `1→3`, `6→8`, `81→85`, `82→86`, `83→87`) con `Invoice` negativo, marca `anulada`, invoca `cancel_sale` y `PaymentService.handle_credit_note_impact` (excepciones logueadas). Ver [afip_integration](docs/afip_integration.md).
+* `register_manual_ticket(sale, user, punto_venta, numero_ticket, tipo_comprobante)`: `with transaction.atomic()`; registra tiques físicos `81/82/83` directo en `autorizada` (`comprobante_arca=None`, sin `InvoiceItem`), valida duplicados `[1, 6, 81, 82, 83]` y marca `Sale.fiscal_status='authorized'`.
+* `get_next_ticket_number(punto_venta, tipo_comprobante)`: sugiere `Max('numero_secuencial') + 1` para tiques manuales (`81/82/83`, `comprobante_arca__isnull=True`).
+* `_actualizar_post_autorizacion(invoice, comprobante, resultado_arca)`: helper de propagación sync a `Invoice` y `Sale` (en async propagan `afip/tasks.py` y `afip/signals.py`).
+* `send_invoice_email_task(self, invoice_id, recipient_email)` (`bills/tasks.py`): `@shared_task(max_retries=3)` en **cola Celery default** (no `afip`), adjunta `generate_invoice_pdf` y es monitoreada cada 6 h por `sales.tasks.check_failed_notifications_task`.
+* `generate_invoice_pdf(invoice)` (`bills/pdf.py`): genera A4 triplicado ReportLab (RG 2485, logo SVG `svglib`, QR RG 4291 `qrcode`, Code 128 CAE).
 
 ## 🌐 Vistas y APIs
+### REST API (`api/urls/bill_urls.py`, `app_name='bills_api'`) — `can_manage_bills`
+Base URL: `/api/v1/bills/` (`InvoiceViewSet`, `AuditMixin`, `ModulePermission`, `InvoiceFilter`; omite `PUT`/`PATCH`/`DELETE`):
+* `GET /api/v1/bills/` - listado paginado (`InvoiceListSerializer`).
+* `GET /api/v1/bills/{id}/` - detalle (`InvoiceDetailSerializer`; omite `motivo` y `observaciones_afip`).
+* `POST /api/v1/bills/facturar/` - factura venta existente (`FacturarVentaSerializer`, `item_overrides`).
+* `POST /api/v1/bills/directa/` - factura directa desde cero (`DirectInvoiceCreateSerializer`).
+* `POST /api/v1/bills/nota-credito/` - Nota de Crédito standalone (`CreditNoteCreateSerializer`).
+* `POST /api/v1/bills/{id}/send_email/` - encola `send_invoice_email_task`.
 
-### REST API (`api/urls/urls.py`) - Protegida con `can_manage_bills`
-Base URL: `/api/v1/bills/`
-*   `GET /api/v1/bills/invoices/` - Listado paginado de facturas (`InvoiceViewSet`, hereda de `GenericViewSet` + `ListModelMixin` + `RetrieveModelMixin` + `AuditMixin`).
-*   `GET /api/v1/bills/invoices/{id}/` - Detalle de factura y sus renglones.
-*   `POST /api/v1/bills/invoices/facturar/` - Emitir factura para una venta confirmada (soporta `item_overrides`).
-*   `POST /api/v1/bills/invoices/directa/` - Emitir factura directa de 0 con actualización integral de stock, pagos, soporte de `unit_cost` y ARCA.
-*   `POST /api/v1/bills/invoices/nota-credito/` - Emitir Nota de Crédito standalone por descuentos/bonificaciones.
-*   `POST /api/v1/bills/invoices/{id}/send_email/` - Enviar factura por correo electrónico.
-*   *Nota de Seguridad e Inmutabilidad Fiscal:* Se bloquearon los verbos `PUT`, `PATCH` y `DELETE` directos en `InvoiceViewSet` para garantizar la inmutabilidad legal de comprobantes electrónicos autorizados por AFIP/ARCA (RG 2485/2008). Las anulaciones se procesan exclusivamente vía Nota de Crédito.
+### Vistas Web (`web/urls/urls_web.py`, `app_name='bills_web'`)
+Base URL: `/bills/` (`can_manage_bills`, salvo excepciones):
+* `GET /bills/facturas/` - listado paginado `25` (`InvoiceListView`).
+* `GET/POST /bills/facturas/nueva/` - factura directa Alpine.js (`InvoiceCreateView`; `pricelists` activas; `POST` fuerza `emitir_arca=True, async_emission=True`).
+* `GET/POST /bills/nota-credito/nueva/` - NC standalone Alpine.js (`CreditNoteCreateView`).
+* `GET /bills/facturas/<int:pk>/` - detalle A vs B (`InvoiceDetailView`; polling si `borrador`).
+* `GET /bills/facturas/<int:pk>/pdf/` - descarga privada `attachment` (`autorizada`/`anulada`).
+* `GET /bills/facturas/publico/<uuid:uuid>/pdf/` - descarga **pública** `inline` por UUID (`autorizada`/`anulada`).
+* `POST /bills/facturas/<int:pk>/enviar-email/` - encola email (`invoice_send_email`).
+* `POST /bills/facturas/<int:pk>/reintentar/` - reintento síncrono (`invoice_retry`).
+* `POST /bills/facturas/<int:pk>/anular/` - anulación con NC (`invoice_cancel`).
+* `GET /bills/facturas/<int:pk>/status-api/` - JSON polling cada `2.5s`, máx. `120` intentos (`_invoice_polling.html`).
+* `GET /bills/clientes/<int:customer_id>/facturas/` - últimas 50 autorizadas `1/6/81/82/83` (`CbtesAsoc`).
+* `GET /bills/productos/buscar/` - búsqueda multi-término (`only()`, máx. `25`, incluye `price` y `cost`); compartida con `can_manage_sales`.
 
-### Vistas Web (`web/urls/urls_web.py`) - Protegidas con `can_manage_bills`
-Todas las vistas web internas usan `ModulePermissionRequiredMixin` o `@permission_required('can_manage_bills')`:
-*   `GET /bills/facturas/` - Listado de facturas emitidas y filtros (`InvoiceListView`).
-*   `GET /bills/facturas/nueva/` - Formulario interactivo con Alpine.js para Facturación Directa de 0 (`InvoiceCreateView`):
-    *   Layout fluido relativo (`max-w-full`) con sección de renglones apilada horizontalmente.
-    *   **Selector de Lista de Precios predeterminada** y selector renglón por renglón con recálculo automático idéntico a ventas.
-    *   Badge dinámico del régimen fiscal (Factura A vs Factura B).
-    *   Live search de productos con 2 niveles jerárquicos y tooltips.
-    *   Captura de costo unitario por renglón.
-*   `GET /bills/nota-credito/nueva/` - Formulario interactivo con Alpine.js para Notas de Crédito Standalone (`CreditNoteCreateView`) con layout fluido.
-*   `GET /bills/facturas/<pk>/` - Detalle completo de la factura (`InvoiceDetailView`). Diferencia con badges visuales Factura A (Discrimina IVA) vs Factura B (IVA Incluido), adapta la tabla de renglones y el cuadro de totales según el régimen fiscal. Si la factura está en estado `borrador`, integra `_invoice_polling.html` que consulta `invoice_status_api` cada 2.5s y recarga la vista automáticamente al autorizarse en ARCA.
-*   `GET /bills/facturas/<pk>/pdf/` - Descarga privada de PDF (`download_invoice_pdf`).
-*   `POST /bills/facturas/<pk>/reintentar/` - Reintento manual de emisión fiscal (`invoice_retry`).
-*   `POST /bills/facturas/<pk>/anular/` - Anulación segura de factura y emisión de Nota de Crédito (`invoice_cancel`).
-*   `POST /bills/facturas/<pk>/enviar-email/` - Encolar envío por email (`invoice_send_email`).
-*   `GET /bills/facturas/publico/<uuid>/pdf/` - **Vista pública** de descarga de PDF por UUID sin requerir autenticación (`invoice_public_pdf`).
-*   `GET /bills/clientes/<int:customer_id>/facturas/` - Helper JSON para obtener facturas autorizadas de un cliente (`customer_invoices_api`).
-*   `GET /bills/productos/buscar/` - Helper JSON optimizado (`only()`, límite a 25 resultados) para búsqueda multi-término de productos con retorno de `id`, `code`, `name`, `brand`, `description` (truncada a 80 chars), `price`, `cost`, `tax_rate` y `stock` (`product_search_api`). Accesible para usuarios con permisos en `bills` o `sales`.
-*   `GET /bills/facturas/<pk>/status/` - Endpoint JSON de polling reactivo (`invoice_status_api`) que devuelve el estado fiscal en tiempo real para recarga automática.
+*(UX: `invoice_retry`, `invoice_cancel`, `invoice_send_email` e `invoice_public_pdf` se invocan hoy desde `templates/sales/partials/_factura_panel.html` y `templates/sales/sale_detail.html`, no desde `templates/bills/invoice_detail.html`.)*
 
-## 📝 Documentación de Detalle
-*   [Integración Fiscal y Notas de Crédito](docs/afip_integration.md): Flujo asíncrono con Celery, mapeo de impuestos de la AFIP y lógica de reversión de saldos por anulación.
+## 📝 Documentación de Detalle (`docs/`) y Tests
+* [Integración Fiscal y Notas de Crédito](docs/afip_integration.md): flujo async/sync, propagación dual, facturación directa, NC standalone, tiques manuales y anulación.
+* **Tests (`bills/tests/`, `49` `def test_`, solo bajo pedido en Docker `web`):** `test_api.py` (`3`), `test_e2e_billing_flow.py` (`4`), `test_services.py` (`25`, incl. stub `test_facturar_venta_ya_facturada_lanza_error`), `test_web.py` (`17`).
