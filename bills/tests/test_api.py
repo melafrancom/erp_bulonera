@@ -139,3 +139,106 @@ class InvoiceAPITests(APITestCase):
         nc_invoice = Invoice.objects.get(id=response.data['invoice_id'])
         self.assertEqual(nc_invoice.tipo_comprobante, 8) # NC B
         self.assertEqual(nc_invoice.motivo, 'Descuento fin de mes consumidor final')
+
+    def test_api_facturar_and_directa_emit_factura_a_for_monotributo(self):
+        from unittest.mock import patch
+
+        customer_mono = Customer.objects.create(
+            business_name='Taller Mono API',
+            cuit_cuil='20222222223',
+            tax_condition='MONO',
+            billing_address='Calle Mono 10',
+        )
+
+        # 1. /facturar/
+        sale = Sale.objects.create(
+            number='V-API-MONO',
+            status='confirmed',
+            created_by=self.user,
+            customer=customer_mono,
+            payment_method='cash',
+        )
+        SaleItem.objects.create(
+            sale=sale,
+            product=self.product,
+            quantity=Decimal('2'),
+            unit_price=Decimal('25.00'),
+            tax_percentage=Decimal('21.00'),
+        )
+        with patch('afip.tasks.emitir_comprobante_async.delay'):
+            resp_fact = self.client.post(
+                reverse('bills_api:invoice-facturar'),
+                {'sale_id': sale.id, 'async_emission': True},
+                format='json',
+            )
+        self.assertEqual(resp_fact.status_code, status.HTTP_201_CREATED)
+        inv_fact = Invoice.objects.get(id=resp_fact.data['invoice_id'])
+        self.assertEqual(inv_fact.tipo_comprobante, 1)
+
+        # 2. /directa/
+        resp_dir = self.client.post(
+            reverse('bills_api:invoice-directa'),
+            {
+                'customer_id': customer_mono.id,
+                'payment_method': 'cash',
+                'is_paid': False,
+                'emitir_arca': False,
+                'items': [{'product_code': 'PROD-API-1', 'quantity': 1, 'unit_price': '25.00'}],
+            },
+            format='json',
+        )
+        self.assertEqual(resp_dir.status_code, status.HTTP_201_CREATED)
+        inv_dir = Invoice.objects.get(id=resp_dir.data['invoice_id'])
+        self.assertEqual(inv_dir.tipo_comprobante, 1)
+
+    def test_api_directa_rejects_tampered_punto_venta_or_tipo_with_400(self):
+        url = reverse('bills_api:invoice-directa')
+        base = {
+            'customer_id': self.customer_cf.id,
+            'payment_method': 'cash',
+            'is_paid': False,
+            'emitir_arca': False,
+            'items': [{'product_code': 'PROD-API-1', 'quantity': 1, 'unit_price': '25.00'}],
+        }
+
+        resp_pv = self.client.post(url, {**base, 'punto_venta': 99}, format='json')
+        self.assertEqual(resp_pv.status_code, status.HTTP_400_BAD_REQUEST)
+
+        resp_tipo = self.client.post(url, {**base, 'tipo_comprobante': 1}, format='json')
+        self.assertEqual(resp_tipo.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_api_nota_credito_mono_without_reference_returns_400_and_historical_b_emits_nc_b(self):
+        customer_mono = Customer.objects.create(
+            business_name='Mono NC API',
+            cuit_cuil='20222222223',
+            tax_condition='MONO',
+            billing_address='Calle Mono 11',
+        )
+        url = reverse('bills_api:invoice-nota-credito')
+        base = {
+            'customer_id': customer_mono.id,
+            'motivo': 'Ajuste comercial API',
+            'emitir_arca': False,
+            'items': [{'descripcion': 'Ajuste', 'cantidad': 1, 'precio_unitario': '100.00'}],
+        }
+
+        resp_fail = self.client.post(url, base, format='json')
+        self.assertEqual(resp_fail.status_code, status.HTTP_400_BAD_REQUEST)
+
+        hist_b = Invoice.objects.create(
+            customer=customer_mono,
+            tipo_comprobante=6,
+            punto_venta=1,
+            numero_secuencial=80,
+            number='0001-00000080',
+            estado_fiscal='autorizada',
+            total=Decimal('121.00'),
+        )
+        resp_ok = self.client.post(
+            url,
+            {**base, 'factura_referencia_id': hist_b.id},
+            format='json',
+        )
+        self.assertEqual(resp_ok.status_code, status.HTTP_201_CREATED)
+        nc = Invoice.objects.get(id=resp_ok.data['invoice_id'])
+        self.assertEqual(nc.tipo_comprobante, 8)

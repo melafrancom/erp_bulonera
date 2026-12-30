@@ -399,3 +399,274 @@ class TestFacturaPricingAndDifferentiation:
         assert res_b.status_code == 200
         assert 'Factura B (IVA Incluido)' in res_b.content.decode()
         assert 'Art. 39 de la Ley de IVA' in res_b.content.decode()
+
+
+# ============================================================================
+# Migrado desde bills/tests/test_services.py (test-standardization por capa)
+# ============================================================================
+
+from django.test import TestCase
+
+
+class TestInvoiceDownloadView(TestCase):
+    """Pruebas para la vista de descarga de PDF y métodos HTTP permitidos."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username='admin_dl', password='password', role='admin')
+        self.client.login(username='admin_dl', password='password')
+        self.invoice = Invoice.objects.create(
+            number='A-0001-00000001',
+            tipo_comprobante=1,
+            punto_venta=1,
+            numero_secuencial=1,
+            estado_fiscal='autorizada',
+            total=Decimal('100.00'),
+        )
+
+    def test_download_autorizada_ok(self):
+        """Factura autorizada debe permitir descarga (200 OK)."""
+        url = reverse('bills_web:invoice_pdf', args=[self.invoice.pk])
+        response = self.client.get(url, secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'application/pdf')
+
+    def test_download_anulada_ok(self):
+        """Factura anulada debe permitir descarga (200 OK)."""
+        self.invoice.estado_fiscal = 'anulada'
+        self.invoice.save()
+
+        url = reverse('bills_web:invoice_pdf', args=[self.invoice.pk])
+        response = self.client.get(url, secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'application/pdf')
+
+    def test_download_rechazada_404(self):
+        """Factura rechazada NO debe permitir descarga (404)."""
+        self.invoice.estado_fiscal = 'rechazada'
+        self.invoice.save()
+
+        url = reverse('bills_web:invoice_pdf', args=[self.invoice.pk])
+        response = self.client.get(url, secure=True)
+        self.assertEqual(response.status_code, 404)
+
+    def test_download_nota_credito_filename(self):
+        """Nota de crédito debe tener un nombre de archivo específico."""
+        self.invoice.tipo_comprobante = 3
+        self.invoice.estado_fiscal = 'autorizada'
+        self.invoice.save()
+
+        url = reverse('bills_web:invoice_pdf', args=[self.invoice.pk])
+        response = self.client.get(url, secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('Nota_de_Credito', response['Content-Disposition'])
+        self.assertIn(self.invoice.number, response['Content-Disposition'])
+
+    def test_views_require_login(self):
+        """Descarga, reintento y anulación requieren inicio de sesión (302)."""
+        self.client.logout()
+        url_pdf = reverse('bills_web:invoice_pdf', args=[self.invoice.pk])
+        url_retry = reverse('bills_web:invoice_retry', args=[self.invoice.pk])
+        url_cancel = reverse('bills_web:invoice_cancel', args=[self.invoice.pk])
+
+        self.assertEqual(self.client.get(url_pdf).status_code, 302)
+        self.assertEqual(self.client.post(url_retry).status_code, 302)
+        self.assertEqual(self.client.post(url_cancel).status_code, 302)
+
+    def test_retry_and_cancel_require_post(self):
+        """Reintento y anulación deben rechazar método GET (405 Method Not Allowed)."""
+        url_retry = reverse('bills_web:invoice_retry', args=[self.invoice.pk])
+        url_cancel = reverse('bills_web:invoice_cancel', args=[self.invoice.pk])
+
+        self.assertEqual(self.client.get(url_retry).status_code, 405)
+        self.assertEqual(self.client.get(url_cancel).status_code, 405)
+
+
+# ============================================================================
+# Fase 1 — Validación DRF en vistas web, borradores NULL y Ley 27.618 en HTML
+# ============================================================================
+
+@pytest.mark.django_db
+class TestBillsWebPhase1ValidationAndTemplates:
+    def test_invoice_create_post_normalizes_empty_strings_and_succeeds_for_mono_as_factura_a(
+        self, client, manager_user, arca_config, customer_mono, product_bulon
+    ):
+        import json
+        from unittest.mock import patch
+
+        client.force_login(manager_user)
+        url = reverse('bills_web:invoice_create')
+        payload = {
+            'customer_id': customer_mono.id,
+            'tipo_comprobante': '',
+            'punto_venta': '',
+            'payment_method': 'cash',
+            'is_paid': False,
+            'items': [
+                {
+                    'product_code': product_bulon.code,
+                    'quantity': 1,
+                    'unit_price': '100.00',
+                    'unit_cost': '',
+                }
+            ],
+        }
+
+        with patch('afip.tasks.emitir_comprobante_async.delay'):
+            resp = client.post(
+                url,
+                data=json.dumps(payload),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data['success'] is True
+        inv = Invoice.objects.get(pk=data['invoice_id'])
+        assert inv.tipo_comprobante == 1
+        assert inv.numero_secuencial is None
+        assert inv.number == ''
+
+    def test_invoice_create_post_rejects_invalid_drf_payload_and_tampered_pv_with_400(
+        self, client, manager_user, arca_config, customer_cf, product_bulon
+    ):
+        import json
+
+        client.force_login(manager_user)
+        url = reverse('bills_web:invoice_create')
+        invalid_payloads = [
+            {'customer_id': customer_cf.id, 'items': []},
+            {
+                'customer_id': customer_cf.id,
+                'items': [{'product_code': product_bulon.code, 'quantity': 0}],
+            },
+            {
+                'customer_id': customer_cf.id,
+                'punto_venta': 99,
+                'items': [{'product_code': product_bulon.code, 'quantity': 1}],
+            },
+            {
+                'customer_id': customer_cf.id,
+                'tipo_comprobante': 1,
+                'items': [{'product_code': product_bulon.code, 'quantity': 1}],
+            },
+        ]
+
+        for payload in invalid_payloads:
+            resp = client.post(
+                url,
+                data=json.dumps(payload),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            assert resp.status_code == 400
+
+    def test_creditnote_create_post_validates_drf_and_enforces_mono_reference_400(
+        self, client, manager_user, arca_config, customer_mono
+    ):
+        import json
+        from unittest.mock import patch
+
+        client.force_login(manager_user)
+        url = reverse('bills_web:creditnote_create')
+
+        # Sin factura de referencia para MONO -> HTTP 400
+        payload_no_ref = {
+            'customer_id': customer_mono.id,
+            'factura_referencia_id': '',
+            'motivo': 'Ajuste sin ref',
+            'items': [{'descripcion': 'Ajuste', 'cantidad': 1, 'precio_unitario': '100.00'}],
+        }
+        resp_fail = client.post(
+            url,
+            data=json.dumps(payload_no_ref),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        assert resp_fail.status_code == 400
+
+        # Con Factura A autorizada -> HTTP 200 y NC A (3)
+        fac_a = Invoice.objects.create(
+            customer=customer_mono,
+            tipo_comprobante=1,
+            punto_venta=5,
+            numero_secuencial=10,
+            number='0005-00000010',
+            estado_fiscal='autorizada',
+            total=Decimal('1210.00'),
+        )
+        payload_ok = {
+            'customer_id': customer_mono.id,
+            'factura_referencia_id': fac_a.id,
+            'motivo': 'Ajuste con Factura A',
+            'items': [{'descripcion': 'Ajuste', 'cantidad': 1, 'precio_unitario': '100.00'}],
+        }
+        with patch('afip.tasks.emitir_comprobante_async.delay'):
+            resp_ok = client.post(
+                url,
+                data=json.dumps(payload_ok),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+        assert resp_ok.status_code == 200
+        nc = Invoice.objects.get(pk=resp_ok.json()['invoice_id'])
+        assert nc.tipo_comprobante == 3
+
+    def test_invoice_list_and_detail_render_borrador_placeholder_when_number_empty(
+        self, client, manager_user
+    ):
+        inv = Invoice.objects.create(
+            tipo_comprobante=1,
+            punto_venta=5,
+            numero_secuencial=None,
+            number='',
+            estado_fiscal='borrador',
+            cliente_razon_social='Cliente Borrador',
+            total=Decimal('121.00'),
+        )
+        client.force_login(manager_user)
+
+        res_list = client.get(reverse('bills_web:invoice_list'))
+        res_detail = client.get(reverse('bills_web:invoice_detail', kwargs={'pk': inv.pk}))
+
+        assert res_list.status_code == 200
+        assert res_detail.status_code == 200
+        assert 'Borrador (sin N°)' in res_list.content.decode('utf-8')
+        assert 'Borrador (sin N°)' in res_detail.content.decode('utf-8')
+
+    def test_invoice_detail_renders_ley_27618_legend_only_for_monotributo_clase_a(
+        self, client, manager_user
+    ):
+        inv_mono = Invoice.objects.create(
+            tipo_comprobante=1,
+            punto_venta=5,
+            numero_secuencial=1,
+            number='0005-00000001',
+            cliente_condicion_iva='MONO',
+            cliente_razon_social='Mono SA',
+            estado_fiscal='autorizada',
+            cae='86000000000001',
+            total=Decimal('121.00'),
+        )
+        inv_ri = Invoice.objects.create(
+            tipo_comprobante=1,
+            punto_venta=5,
+            numero_secuencial=2,
+            number='0005-00000002',
+            cliente_condicion_iva='RI',
+            cliente_razon_social='RI SA',
+            estado_fiscal='autorizada',
+            cae='86000000000002',
+            total=Decimal('121.00'),
+        )
+        client.force_login(manager_user)
+
+        html_mono = client.get(
+            reverse('bills_web:invoice_detail', kwargs={'pk': inv_mono.pk})
+        ).content.decode('utf-8')
+        html_ri = client.get(
+            reverse('bills_web:invoice_detail', kwargs={'pk': inv_ri.pk})
+        ).content.decode('utf-8')
+
+        assert '27.618' in html_mono
+        assert '27.618' not in html_ri

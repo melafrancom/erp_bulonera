@@ -6,7 +6,6 @@ from sales.models import Sale
 from core.models import User
 from afip.models import ConfiguracionARCA
 from decimal import Decimal
-from django.urls import reverse
 from bills.models import Invoice
 
 class TestFacturarVenta(TestCase):
@@ -36,9 +35,24 @@ class TestFacturarVenta(TestCase):
 
     def test_facturar_venta_ya_facturada_lanza_error(self):
         """TC-FS002: Venta con factura previa debe lanzar ValueError"""
-        # Requeriría crear una factura vinculada o mockearla
-        # Este test se puede expandir si es necesario
-        pass
+        # Arrange
+        self.sale.status = 'confirmed'
+        self.sale.save(update_fields=['status'])
+        Invoice.objects.create(
+            sale=self.sale,
+            tipo_comprobante=1,
+            punto_venta=1,
+            numero_secuencial=1,
+            number='0001-00000001',
+            estado_fiscal='autorizada',
+            total=Decimal('100.00'),
+        )
+
+        # Act + Assert
+        with self.assertRaises(ValueError) as cm:
+            facturar_venta(sale=self.sale, user=self.user)
+
+        self.assertIn('ya tiene factura', str(cm.exception))
 
     def test_facturar_venta_cuit_emisor_igual_receptor_lanza_error(self):
         """TC-FS003: CUIT emisor == CUIT receptor debe ser rechazado localmente"""
@@ -58,77 +72,6 @@ class TestFacturarVenta(TestCase):
         
         self.assertIn('No se puede emitir una factura donde el receptor', str(cm.exception))
 
-class TestInvoiceDownloadView(TestCase):
-    """Pruebas para la vista de descarga de PDF"""
-    
-    def setUp(self):
-        self.user = User.objects.create_user(username='admin', password='password', role='admin')
-        self.client.login(username='admin', password='password')
-        self.invoice = Invoice.objects.create(
-            number='A-0001-00000001',
-            tipo_comprobante=1,
-            estado_fiscal='autorizada',
-            total=100.00
-        )
-
-    def test_download_autorizada_ok(self):
-        """Factura autorizada debe permitir descarga (200 OK)"""
-        url = reverse('bills_web:invoice_pdf', args=[self.invoice.pk])
-        response = self.client.get(url, secure=True)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response['Content-Type'], 'application/pdf')
-
-    def test_download_anulada_ok(self):
-        """Factura anulada debe permitir descarga (200 OK)"""
-        self.invoice.estado_fiscal = 'anulada'
-        self.invoice.save()
-        
-        url = reverse('bills_web:invoice_pdf', args=[self.invoice.pk])
-        response = self.client.get(url, secure=True)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response['Content-Type'], 'application/pdf')
-
-    def test_download_rechazada_404(self):
-        """Factura rechazada NO debe permitir descarga (404)"""
-        self.invoice.estado_fiscal = 'rechazada'
-        self.invoice.save()
-        
-        url = reverse('bills_web:invoice_pdf', args=[self.invoice.pk])
-        response = self.client.get(url, secure=True)
-        self.assertEqual(response.status_code, 404)
-
-    def test_download_nota_credito_filename(self):
-        """Nota de crédito debe tener un nombre de archivo específico"""
-        self.invoice.tipo_comprobante = 3 # Nota de Crédito A
-        self.invoice.estado_fiscal = 'autorizada'
-        self.invoice.save()
-        
-        url = reverse('bills_web:invoice_pdf', args=[self.invoice.pk])
-        response = self.client.get(url, secure=True)
-        self.assertEqual(response.status_code, 200)
-        self.assertIn('Nota_de_Credito', response['Content-Disposition'])
-        self.assertIn(self.invoice.number, response['Content-Disposition'])
-
-    def test_views_require_login(self):
-        """Descarga, reintento y anulación requieren inicio de sesión (302)"""
-        self.client.logout()
-        url_pdf = reverse('bills_web:invoice_pdf', args=[self.invoice.pk])
-        url_retry = reverse('bills_web:invoice_retry', args=[self.invoice.pk])
-        url_cancel = reverse('bills_web:invoice_cancel', args=[self.invoice.pk])
-
-        self.assertEqual(self.client.get(url_pdf).status_code, 302)
-        self.assertEqual(self.client.post(url_retry).status_code, 302)
-        self.assertEqual(self.client.post(url_cancel).status_code, 302)
-
-    def test_retry_and_cancel_require_post(self):
-        """Reintento y anulación deben rechazar método GET (405 Method Not Allowed)"""
-        url_retry = reverse('bills_web:invoice_retry', args=[self.invoice.pk])
-        url_cancel = reverse('bills_web:invoice_cancel', args=[self.invoice.pk])
-
-        self.assertEqual(self.client.get(url_retry).status_code, 405)
-        self.assertEqual(self.client.get(url_cancel).status_code, 405)
-
-
 class TestAnularFacturaNC(TestCase):
     """Pruebas de anulación de factura y propagación de condición IVA en Nota de Crédito"""
 
@@ -145,11 +88,22 @@ class TestAnularFacturaNC(TestCase):
         from bills.services import anular_factura_y_venta
         from afip.models import Comprobante
 
-        mock_emitir.return_value = {
-            'success': True,
-            'cae': '74000000000001',
-            'fecha_vto_cae': date(2026, 8, 20),
-        }
+        def _simular_emision_arca(comp_id):
+            comp = Comprobante.objects.get(pk=comp_id)
+            self.assertIsNone(comp.numero)  # Borrador nace sin número (B6)
+            comp.numero = 1
+            comp.marcar_como_autorizado(
+                cae='74000000000001',
+                fecha_vto_cae=date(2026, 8, 20),
+                respuesta_json={'cae': '74000000000001'},
+            )
+            return {
+                'success': True,
+                'cae': '74000000000001',
+                'fecha_vto_cae': date(2026, 8, 20),
+            }
+
+        mock_emitir.side_effect = _simular_emision_arca
 
         orig_comp = Comprobante.objects.create(
             empresa_cuit=self.config,
@@ -631,10 +585,20 @@ class TestEmitirNotaCreditoStandalone(TestCase):
     def test_emitir_nc_standalone_tipo_b_sin_referencia_ok(self):
         from bills.services import emitir_nota_credito_standalone
         from bills.models import Invoice
+        from customers.models import Customer
         from payments.models import Payment
 
+        # REGLA: Ley 27.618 — Monotributo requiere NC A con factura asociada;
+        # NC B sin referencia aplica a Consumidor Final / Exento / NR.
+        customer_cf = Customer.objects.create(
+            business_name='Consumidor Final Test',
+            cuit_cuil='20333333334',
+            tax_condition='CF',
+            billing_address='Av. Siempre Viva 123'
+        )
+
         payload = {
-            'customer_id': self.customer_mono.id,
+            'customer_id': customer_cf.id,
             'motivo': 'Descuento por volumen agosto 2026',
             'items': [
                 {
@@ -650,9 +614,11 @@ class TestEmitirNotaCreditoStandalone(TestCase):
         self.assertTrue(res['success'])
 
         nc_invoice = Invoice.objects.get(id=res['invoice_id'])
-        self.assertEqual(nc_invoice.tipo_comprobante, 8) # NC B
+        self.assertEqual(nc_invoice.tipo_comprobante, 8)  # NC B para CF
+        self.assertIsNone(nc_invoice.numero_secuencial)
+        self.assertEqual(nc_invoice.number, '')
         self.assertIsNone(nc_invoice.sale)
-        self.assertEqual(nc_invoice.total, Decimal('2420.00')) # 2000 * 1.21
+        self.assertEqual(nc_invoice.total, Decimal('2420.00'))  # 2000 * 1.21
         self.assertEqual(nc_invoice.motivo, 'Descuento por volumen agosto 2026')
 
         # Verificar renglón descriptivo
@@ -661,7 +627,7 @@ class TestEmitirNotaCreditoStandalone(TestCase):
         self.assertEqual(item.producto_codigo, '')
 
         # Verificar Payment de crédito en cuenta
-        payment = Payment.objects.filter(customer=self.customer_mono, method='credit_note').first()
+        payment = Payment.objects.filter(customer=customer_cf, method='credit_note').first()
         self.assertIsNotNone(payment)
         self.assertEqual(payment.amount, Decimal('2420.00'))
         self.assertEqual(payment.unallocated_balance, Decimal('2420.00'))
@@ -712,4 +678,491 @@ class TestEmitirNotaCreditoStandalone(TestCase):
         self.assertEqual(comprobante.cbte_asoc_tipo, 1) # Factura A
         self.assertEqual(comprobante.cbte_asoc_pto_vta, 1)
         self.assertEqual(comprobante.cbte_asoc_numero, 100)
+
+
+# ============================================================================
+# Fase 1 — Invariantes fiscales, borradores NULL, Ley 27.618 y derivación N1/N2
+# ============================================================================
+
+import pytest
+from datetime import timedelta
+from sales.models import SaleItem
+
+
+@pytest.mark.django_db(transaction=True)
+class TestPhase1FiscalInvariants:
+    def _make_confirmed_sale(self, user, product, customer, number):
+        sale = Sale.objects.create(
+            number=number,
+            status='confirmed',
+            customer=customer,
+            created_by=user,
+            payment_method='cash',
+        )
+        SaleItem.objects.create(
+            sale=sale,
+            product=product,
+            quantity=Decimal('1.000'),
+            unit_price=Decimal('100.00'),
+            unit_cost=Decimal('50.00'),
+            tax_percentage=Decimal('21.00'),
+            line_order=1,
+        )
+        return sale
+
+    def test_draft_creation_assigns_null_numbers_across_all_four_flows(
+        self, arca_config, manager_user, customer_ri, customer_cf, product_bulon
+    ):
+        from afip.models import Comprobante
+        from bills.services import (
+            anular_factura_y_venta,
+            crear_factura_directa,
+            emitir_nota_credito_standalone,
+        )
+
+        # 1. facturar_venta (async mockeado)
+        sale1 = self._make_confirmed_sale(manager_user, product_bulon, customer_ri, 'V-NULL-1')
+        with patch('afip.tasks.emitir_comprobante_async.delay'):
+            res_fv = facturar_venta(sale=sale1, user=manager_user, async_emission=True)
+        inv_fv = Invoice.objects.get(pk=res_fv['invoice_id'])
+        assert inv_fv.numero_secuencial is None
+        assert inv_fv.number == ''
+        assert inv_fv.comprobante_arca.numero is None
+
+        # 2. crear_factura_directa
+        res_fd = crear_factura_directa(
+            data={
+                'customer_id': customer_ri.id,
+                'payment_method': 'cash',
+                'is_paid': False,
+                'items': [{'product_code': product_bulon.code, 'quantity': 1, 'unit_price': '100.00'}],
+            },
+            user=manager_user,
+            emitir_arca=False,
+        )
+        inv_fd = Invoice.objects.get(pk=res_fd['invoice_id'])
+        assert inv_fd.numero_secuencial is None
+        assert inv_fd.number == ''
+        assert inv_fd.comprobante_arca.numero is None
+
+        # 3. emitir_nota_credito_standalone
+        res_nc = emitir_nota_credito_standalone(
+            data={
+                'customer_id': customer_cf.id,
+                'motivo': 'Bonificación test NULL',
+                'items': [{'descripcion': 'Ajuste', 'cantidad': 1, 'precio_unitario': '50.00'}],
+            },
+            user=manager_user,
+            emitir_arca=False,
+        )
+        inv_nc = Invoice.objects.get(pk=res_nc['invoice_id'])
+        assert inv_nc.numero_secuencial is None
+        assert inv_nc.number == ''
+        assert inv_nc.comprobante_arca.numero is None
+
+        # 4. anular_factura_y_venta (TX 1 crea Comprobante NC con numero=None antes de emitir)
+        orig_comp = Comprobante.objects.create(
+            empresa_cuit=arca_config,
+            tipo_compr=1,
+            punto_venta=5,
+            numero=10,
+            fecha_compr=date.today(),
+            condicion_iva_receptor=1,
+            doc_cliente_tipo=80,
+            doc_cliente='30711111112',
+            razon_social_cliente=customer_ri.business_name,
+            monto_neto=Decimal('100.00'),
+            monto_iva=Decimal('21.00'),
+            monto_total=Decimal('121.00'),
+            estado='AUTORIZADO',
+            cae='86000000000010',
+        )
+        orig_inv = Invoice.objects.create(
+            comprobante_arca=orig_comp,
+            customer=customer_ri,
+            tipo_comprobante=1,
+            punto_venta=5,
+            numero_secuencial=10,
+            number='0005-00000010',
+            estado_fiscal='autorizada',
+            cae='86000000000010',
+            total=Decimal('121.00'),
+        )
+        captured_draft_nums = []
+
+        def _fake_emit(comp_id):
+            c = Comprobante.objects.get(pk=comp_id)
+            captured_draft_nums.append(c.numero)
+            c.numero = 1
+            c.marcar_como_autorizado(
+                cae='86000000000099',
+                fecha_vto_cae=date.today() + timedelta(days=10),
+                respuesta_json={'cae': '86000000000099'},
+            )
+            return {'success': True, 'cae': '86000000000099', 'fecha_vto_cae': date.today()}
+
+        with patch('afip.services.facturacion_service.FacturacionService.emitir_comprobante', side_effect=_fake_emit):
+            anular_factura_y_venta(orig_inv.id, manager_user)
+
+        assert captured_draft_nums == [None]
+
+    @patch('afip.clients.wsfev1_client.WSFEv1Client.fe_comp_consultar')
+    @patch('afip.clients.wsfev1_client.WSFEv1Client.fe_cae_solicitar')
+    @patch('afip.clients.wsfev1_client.WSFEv1Client.fe_cae_consultar_ult_nro')
+    @patch('afip.clients.wsaa_client.WSAAClient.obtener_ticket_acceso')
+    def test_facturar_venta_sync_uncertain_marks_invoice_pendiente_and_preserves_comprobante_number(
+        self,
+        mock_wsaa,
+        mock_ult_nro,
+        mock_solicitar,
+        mock_consultar,
+        arca_config,
+        manager_user,
+        customer_cf,
+        product_bulon,
+    ):
+        sale = self._make_confirmed_sale(manager_user, product_bulon, customer_cf, 'V-UNC-1')
+        mock_wsaa.return_value = {'success': True, 'token': 't', 'sign': 's'}
+        mock_ult_nro.return_value = {'success': True, 'ultimo_numero': 14, 'error': None}
+        mock_solicitar.return_value = {
+            'success': False,
+            'outcome': 'UNCERTAIN',
+            'error': 'Timeout',
+            'motivos_obs': [],
+        }
+        mock_consultar.return_value = {
+            'success': False,
+            'outcome': 'UNCERTAIN',
+            'error': 'ARCA unreachable',
+            'motivos_obs': [],
+        }
+
+        res = facturar_venta(sale=sale, user=manager_user, async_emission=False)
+
+        inv = Invoice.objects.get(pk=res['invoice_id'])
+        comp = inv.comprobante_arca
+        assert inv.estado_fiscal == 'pendiente'
+        assert comp.estado == 'PENDIENTE'
+        assert comp.numero == 15
+
+    @patch('afip.clients.wsfev1_client.WSFEv1Client.fe_cae_solicitar')
+    @patch('afip.clients.wsfev1_client.WSFEv1Client.fe_comp_consultar')
+    @patch('afip.clients.wsaa_client.WSAAClient.obtener_ticket_acceso')
+    def test_reintentar_factura_recovers_pendiente_via_fe_comp_consultar_with_zero_fecae_calls(
+        self, mock_wsaa, mock_consultar, mock_solicitar, arca_config, manager_user, customer_ri
+    ):
+        from afip.models import Comprobante, ComprobRenglon
+        from bills.services import reintentar_factura
+
+        comp = Comprobante.objects.create(
+            empresa_cuit=arca_config,
+            tipo_compr=1,
+            punto_venta=5,
+            numero=30,
+            estado='PENDIENTE',
+            fecha_compr=date.today(),
+            doc_cliente_tipo=80,
+            doc_cliente='30707680098',
+            razon_social_cliente=customer_ri.business_name,
+            monto_neto=Decimal('100.00'),
+            monto_iva=Decimal('21.00'),
+            monto_total=Decimal('121.00'),
+        )
+        ComprobRenglon.objects.create(
+            comprobante=comp,
+            numero_linea=1,
+            descripcion='Bulón',
+            cantidad=Decimal('1.00'),
+            precio_unitario=Decimal('100.00'),
+            alicuota_iva=Decimal('21.00'),
+            subtotal=Decimal('100.00'),
+        )
+        inv = Invoice.objects.create(
+            comprobante_arca=comp,
+            customer=customer_ri,
+            tipo_comprobante=1,
+            punto_venta=5,
+            numero_secuencial=None,
+            number='',
+            estado_fiscal='pendiente',
+            total=Decimal('121.00'),
+        )
+
+        mock_wsaa.return_value = {'success': True, 'token': 't', 'sign': 's'}
+        mock_consultar.return_value = {
+            'success': True,
+            'outcome': 'AUTHORIZED',
+            'cae': '86000000000030',
+            'fecha_vto_cae': date.today() + timedelta(days=10),
+            'doc_tipo': 80,
+            'doc_nro': '30707680098',
+            'imp_total': Decimal('121.00'),
+            'fecha_cbte': date.today(),
+            'respuesta_completa': '<ok/>',
+            'error': None,
+        }
+
+        res = reintentar_factura(inv.id)
+
+        assert res['success'] is True
+        assert mock_solicitar.call_count == 0
+        assert mock_consultar.call_count == 1
+        inv.refresh_from_db()
+        assert inv.estado_fiscal == 'autorizada'
+        assert inv.number == '0005-00000030'
+        assert inv.cae == '86000000000030'
+
+    def test_ley_27618_mono_customer_emits_factura_a_in_facturar_venta_and_factura_directa(
+        self, arca_config, manager_user, customer_mono, product_bulon
+    ):
+        from bills.services import crear_factura_directa
+
+        sale = self._make_confirmed_sale(manager_user, product_bulon, customer_mono, 'V-MONO-1')
+        with patch('afip.tasks.emitir_comprobante_async.delay'):
+            res_fv = facturar_venta(sale=sale, user=manager_user, async_emission=True)
+        inv_fv = Invoice.objects.get(pk=res_fv['invoice_id'])
+        assert inv_fv.tipo_comprobante == 1
+
+        res_fd = crear_factura_directa(
+            data={
+                'customer_id': customer_mono.id,
+                'payment_method': 'cash',
+                'is_paid': False,
+                'items': [{'product_code': product_bulon.code, 'quantity': 1, 'unit_price': '100.00'}],
+            },
+            user=manager_user,
+            emitir_arca=False,
+        )
+        inv_fd = Invoice.objects.get(pk=res_fd['invoice_id'])
+        assert inv_fd.tipo_comprobante == 1
+
+    def test_pdf_guard_and_ley_27618_legend_exclusivity(self):
+        from bills.pdf import generate_invoice_pdf
+
+        draft = Invoice.objects.create(
+            tipo_comprobante=1,
+            punto_venta=5,
+            numero_secuencial=None,
+            number='',
+            cliente_condicion_iva='MONO',
+            total=Decimal('121.00'),
+        )
+        with pytest.raises(ValueError):
+            generate_invoice_pdf(draft)
+
+        def _capture_texts(inv):
+            texts = []
+            orig_para = __import__('bills.pdf', fromlist=['Paragraph']).Paragraph
+
+            def _spy(text, *args, **kwargs):
+                texts.append(text)
+                return orig_para(text, *args, **kwargs)
+
+            with patch('bills.pdf.Paragraph', side_effect=_spy):
+                generate_invoice_pdf(inv)
+            return texts
+
+        inv_mono = Invoice.objects.create(
+            tipo_comprobante=1,
+            punto_venta=5,
+            numero_secuencial=1,
+            number='0005-00000001',
+            cliente_condicion_iva='MONO',
+            cliente_razon_social='Mono SA',
+            subtotal=Decimal('100.00'),
+            neto_gravado=Decimal('100.00'),
+            monto_iva=Decimal('21.00'),
+            total=Decimal('121.00'),
+            estado_fiscal='autorizada',
+            cae='86000000000001',
+        )
+        inv_ri = Invoice.objects.create(
+            tipo_comprobante=1,
+            punto_venta=5,
+            numero_secuencial=2,
+            number='0005-00000002',
+            cliente_condicion_iva='RI',
+            cliente_razon_social='RI SA',
+            subtotal=Decimal('100.00'),
+            neto_gravado=Decimal('100.00'),
+            monto_iva=Decimal('21.00'),
+            total=Decimal('121.00'),
+            estado_fiscal='autorizada',
+            cae='86000000000002',
+        )
+        inv_cf = Invoice.objects.create(
+            tipo_comprobante=6,
+            punto_venta=5,
+            numero_secuencial=3,
+            number='0005-00000003',
+            cliente_condicion_iva='CF',
+            cliente_razon_social='CF Test',
+            subtotal=Decimal('100.00'),
+            neto_gravado=Decimal('100.00'),
+            monto_iva=Decimal('21.00'),
+            total=Decimal('121.00'),
+            estado_fiscal='autorizada',
+            cae='86000000000003',
+        )
+
+        assert any('27.618' in t for t in _capture_texts(inv_mono))
+        assert not any('27.618' in t for t in _capture_texts(inv_ri))
+        assert not any('27.618' in t for t in _capture_texts(inv_cf))
+
+    def test_server_side_rejects_tampered_punto_venta_and_mismatched_tipo_comprobante(
+        self, arca_config, manager_user, customer_ri, customer_mono, customer_cf, product_bulon
+    ):
+        from bills.services import crear_factura_directa
+
+        base_item = [{'product_code': product_bulon.code, 'quantity': 1, 'unit_price': '100.00'}]
+
+        with pytest.raises(ValueError):
+            crear_factura_directa(
+                {'customer_id': customer_cf.id, 'punto_venta': 99, 'items': base_item},
+                user=manager_user,
+                emitir_arca=False,
+            )
+        with pytest.raises(ValueError):
+            crear_factura_directa(
+                {'customer_id': customer_cf.id, 'tipo_comprobante': 1, 'items': base_item},
+                user=manager_user,
+                emitir_arca=False,
+            )
+        with pytest.raises(ValueError):
+            crear_factura_directa(
+                {'customer_id': customer_mono.id, 'tipo_comprobante': 6, 'items': base_item},
+                user=manager_user,
+                emitir_arca=False,
+            )
+        with pytest.raises(ValueError):
+            crear_factura_directa(
+                {'customer_id': customer_ri.id, 'tipo_comprobante': 6, 'items': base_item},
+                user=manager_user,
+                emitir_arca=False,
+            )
+
+    def test_emitir_nc_standalone_reference_validation_and_historical_type_derivation(
+        self, arca_config, manager_user, customer_mono, customer_ri
+    ):
+        from bills.services import emitir_nota_credito_standalone
+
+        item = [{'descripcion': 'Ajuste', 'cantidad': 1, 'precio_unitario': '100.00'}]
+
+        # MONO sin referencia -> ValueError (Ley 27.618)
+        with pytest.raises(ValueError):
+            emitir_nota_credito_standalone(
+                {'customer_id': customer_mono.id, 'motivo': 'Sin ref', 'items': item},
+                user=manager_user,
+                emitir_arca=False,
+            )
+
+        # MONO con Factura B histórica autorizada -> deriva NC B (8)
+        hist_b = Invoice.objects.create(
+            customer=customer_mono,
+            tipo_comprobante=6,
+            punto_venta=5,
+            numero_secuencial=50,
+            number='0005-00000050',
+            estado_fiscal='autorizada',
+            total=Decimal('1210.00'),
+        )
+        res_b = emitir_nota_credito_standalone(
+            {
+                'customer_id': customer_mono.id,
+                'factura_referencia_id': hist_b.id,
+                'motivo': 'Ajuste sobre B histórica',
+                'items': item,
+            },
+            user=manager_user,
+            emitir_arca=False,
+        )
+        assert Invoice.objects.get(pk=res_b['invoice_id']).tipo_comprobante == 8
+
+        # MONO con Factura A autorizada -> deriva NC A (3)
+        fac_a = Invoice.objects.create(
+            customer=customer_mono,
+            tipo_comprobante=1,
+            punto_venta=5,
+            numero_secuencial=51,
+            number='0005-00000051',
+            estado_fiscal='autorizada',
+            total=Decimal('1210.00'),
+        )
+        res_a = emitir_nota_credito_standalone(
+            {
+                'customer_id': customer_mono.id,
+                'factura_referencia_id': fac_a.id,
+                'motivo': 'Ajuste sobre A',
+                'items': item,
+            },
+            user=manager_user,
+            emitir_arca=False,
+        )
+        assert Invoice.objects.get(pk=res_a['invoice_id']).tipo_comprobante == 3
+
+        # Referencia en borrador -> ValueError
+        draft_ref = Invoice.objects.create(
+            customer=customer_mono,
+            tipo_comprobante=1,
+            punto_venta=5,
+            numero_secuencial=None,
+            number='',
+            estado_fiscal='borrador',
+            total=Decimal('1210.00'),
+        )
+        with pytest.raises(ValueError):
+            emitir_nota_credito_standalone(
+                {
+                    'customer_id': customer_mono.id,
+                    'factura_referencia_id': draft_ref.id,
+                    'motivo': 'Ref borrador',
+                    'items': item,
+                },
+                user=manager_user,
+                emitir_arca=False,
+            )
+
+        # Referencia de otro cliente -> ValueError
+        other_inv = Invoice.objects.create(
+            customer=customer_ri,
+            tipo_comprobante=1,
+            punto_venta=5,
+            numero_secuencial=52,
+            number='0005-00000052',
+            estado_fiscal='autorizada',
+            total=Decimal('1210.00'),
+        )
+        with pytest.raises(ValueError):
+            emitir_nota_credito_standalone(
+                {
+                    'customer_id': customer_mono.id,
+                    'factura_referencia_id': other_inv.id,
+                    'motivo': 'Ref otro cliente',
+                    'items': item,
+                },
+                user=manager_user,
+                emitir_arca=False,
+            )
+
+        # Referencia que es otra NC (tipo 3) -> ValueError
+        nc_ref = Invoice.objects.create(
+            customer=customer_mono,
+            tipo_comprobante=3,
+            punto_venta=5,
+            numero_secuencial=53,
+            number='0005-00000053',
+            estado_fiscal='autorizada',
+            total=Decimal('1210.00'),
+        )
+        with pytest.raises(ValueError):
+            emitir_nota_credito_standalone(
+                {
+                    'customer_id': customer_mono.id,
+                    'factura_referencia_id': nc_ref.id,
+                    'motivo': 'Ref NC',
+                    'items': item,
+                },
+                user=manager_user,
+                emitir_arca=False,
+            )
 

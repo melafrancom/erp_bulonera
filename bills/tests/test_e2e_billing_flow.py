@@ -279,9 +279,30 @@ class BillingE2EFlowTests(TestCase):
 
         initial_stock = self.product_tornillo.stock_quantity
 
+        # REGLA: Ley 27.618 — Monotributo recibe Factura/NC A con comprobante asociado.
+        factura_previa_mono = Invoice.objects.create(
+            customer=self.customer_mono,
+            emitida_por=self.user,
+            tipo_comprobante=1,
+            punto_venta=1,
+            numero_secuencial=200,
+            number='0001-00000200',
+            cliente_cuit=self.customer_mono.cuit_cuil,
+            cliente_razon_social=self.customer_mono.business_name,
+            cliente_condicion_iva='MONO',
+            subtotal=Decimal('1000.00'),
+            neto_gravado=Decimal('1000.00'),
+            monto_iva=Decimal('210.00'),
+            total=Decimal('1210.00'),
+            estado_fiscal='autorizada',
+            cae='74001122334455',
+            fecha_emision=date.today(),
+        )
+
         # 1. Act: Emitir Nota de Crédito Standalone vía endpoint REST
         nc_payload = {
             'customer_id': self.customer_mono.id,
+            'factura_referencia_id': factura_previa_mono.id,
             'motivo': 'Bonificación comercial 10% compras agosto 2026',
             'observaciones': 'Descuento acordado por gerencia comercial',
             'items': [
@@ -300,8 +321,8 @@ class BillingE2EFlowTests(TestCase):
         self.assertEqual(response_nc.status_code, status.HTTP_201_CREATED)
         nc_invoice = Invoice.objects.get(id=response_nc.data['invoice_id'])
 
-        # 2. Assert: Validación fiscal de la NC
-        self.assertEqual(nc_invoice.tipo_comprobante, 8)  # NC B para Monotributo
+        # 2. Assert: Validación fiscal de la NC (Ley 27.618 -> NC A)
+        self.assertEqual(nc_invoice.tipo_comprobante, 3)  # NC A para Monotributo con Factura A asociada
         self.assertIsNone(nc_invoice.sale)  # Standalone
         self.assertEqual(nc_invoice.total, Decimal('1210.00'))  # $1000 + 21% IVA
         self.assertEqual(nc_invoice.motivo, 'Bonificación comercial 10% compras agosto 2026')
