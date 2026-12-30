@@ -4,7 +4,7 @@ from django.db import IntegrityError
 from decimal import Decimal
 from common.constants import AuditEvent
 from common.models import AuditLog
-from customers.models import Customer
+from customers.models import Customer, CustomerSegment
 from core.models import User
 from products.models import PriceList
 
@@ -406,3 +406,71 @@ class CustomerModelTests(TestCase):
             log.changes['price_list'],
             {'old': None, 'new': str(price_list)},
         )
+
+    def test_signal_post_save_creates_audit_log_on_customer_create(self):
+        # Act
+        customer = Customer.objects.create(
+            business_name='Cliente Nuevo Audit SA',
+            cuit_cuil='30707070702',
+            tax_condition='RI',
+            created_by=self.admin,
+        )
+
+        # Assert
+        self.assertTrue(
+            AuditLog.objects.filter(
+                event_type=AuditEvent.CLIENTE_CREATED,
+                object_id=str(customer.pk),
+                user=self.admin,
+            ).exists()
+        )
+
+    def test_signal_pre_save_serializes_segment_fk_decimals_and_truncates_object_repr(self):
+        # Arrange
+        segment = CustomerSegment.objects.create(
+            name='VIP Test',
+            created_by=self.admin,
+        )
+        customer = Customer.objects.create(
+            business_name='X' * 195,
+            cuit_cuil='30707070702',
+            tax_condition='RI',
+            created_by=self.admin,
+        )
+
+        # Act
+        customer.customer_segment = segment
+        customer.credit_limit = Decimal('50000.50')
+        customer.updated_by = self.admin
+        customer.save()
+
+        # Assert
+        log = AuditLog.objects.filter(
+            event_type=AuditEvent.CLIENTE_UPDATED,
+            object_id=str(customer.pk),
+        ).order_by('-id').first()
+        self.assertIsNotNone(log)
+        self.assertEqual(
+            log.changes['customer_segment'],
+            {'old': None, 'new': str(segment)},
+        )
+        self.assertEqual(log.changes['credit_limit']['new'], 50000.5)
+        self.assertLessEqual(len(log.object_repr), 200)
+
+    def test_soft_delete_and_restore_work_cleanly_with_signals_active(self):
+        # Arrange
+        customer = Customer.objects.create(
+            business_name='Cliente Ciclo Vida SA',
+            cuit_cuil='30707070702',
+            tax_condition='RI',
+            created_by=self.admin,
+        )
+
+        # Act
+        customer.delete(user=self.admin)
+        self.assertFalse(customer.is_active)
+        customer.restore(user=self.admin)
+
+        # Assert
+        customer.refresh_from_db()
+        self.assertTrue(customer.is_active)

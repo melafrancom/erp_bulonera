@@ -1,8 +1,11 @@
 from decimal import Decimal
+from unittest.mock import patch
 from rest_framework.test import APITestCase
 from rest_framework import status
 from django.urls import reverse
 
+from common.constants import AuditEvent
+from common.models import AuditLog
 from customers.models import Customer
 from sales.models import Sale, SaleItem
 from products.models import Product, Category
@@ -104,3 +107,66 @@ class CustomerCreditAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn('error', response.json())
+
+    @patch(
+        'customers.services.consultar_padron_afip',
+        return_value={'success': True, 'condicion_iva': 'RI'},
+    )
+    def test_create_customer_api_syncs_tax_condition_via_padron_and_records_system_audit(
+        self, mock_padron
+    ):
+        # Act
+        response = self.client.post(
+            '/api/v1/customers/',
+            {
+                'business_name': 'API Sync SA',
+                'cuit_cuil': '20111111112',
+                'tax_condition': 'CF',
+            },
+            format='json',
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        customer = Customer.objects.get(cuit_cuil='20111111112')
+        self.assertEqual(customer.tax_condition, 'RI')
+        mock_padron.assert_called_once_with('20111111112')
+
+        self.assertTrue(
+            AuditLog.objects.filter(
+                event_type=AuditEvent.CLIENTE_CREATED,
+                object_id=str(customer.pk),
+                user=self.user,
+            ).exists()
+        )
+        updated_log = AuditLog.objects.filter(
+            event_type=AuditEvent.CLIENTE_UPDATED,
+            object_id=str(customer.pk),
+        ).order_by('-id').first()
+        self.assertIsNotNone(updated_log)
+        self.assertIsNone(updated_log.user)
+        self.assertEqual(
+            updated_log.changes['tax_condition'],
+            {'old': 'CF', 'new': 'RI'},
+        )
+
+    @patch(
+        'customers.services.consultar_padron_afip',
+        side_effect=RuntimeError('padron caido'),
+    )
+    def test_create_customer_api_succeeds_when_padron_raises_exception(self, mock_padron):
+        # Act
+        response = self.client.post(
+            '/api/v1/customers/',
+            {
+                'business_name': 'API Fallback SA',
+                'cuit_cuil': '20222222223',
+                'tax_condition': 'CF',
+            },
+            format='json',
+        )
+
+        # Assert
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        customer = Customer.objects.get(cuit_cuil='20222222223')
+        self.assertEqual(customer.tax_condition, 'CF')
