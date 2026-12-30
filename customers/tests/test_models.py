@@ -1,8 +1,12 @@
 from django.test import TestCase
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
+from decimal import Decimal
+from common.constants import AuditEvent
+from common.models import AuditLog
 from customers.models import Customer
 from core.models import User
+from products.models import PriceList
 
 
 class CustomerModelTests(TestCase):
@@ -369,3 +373,36 @@ class CustomerModelTests(TestCase):
         self.assertNotEqual(c1.cuit_cuil, c2.cuit_cuil)
         self.assertEqual(len(c1.cuit_cuil), 11)
         self.assertEqual(len(c2.cuit_cuil), 11)
+
+    def test_signal_pre_save_serializes_price_list_fk_in_audit_log(self):
+        """Regresión: cambiar price_list (FK) serializa a str sin TypeError en AuditLog."""
+        # Arrange
+        price_list = PriceList.objects.create(
+            name='Mayorista Test',
+            list_type='DISCOUNT',
+            percentage=Decimal('15.000000'),
+            created_by=self.admin,
+        )
+        customer = Customer.objects.create(
+            business_name='Cliente Lista Precios SA',
+            cuit_cuil='30707070702',
+            tax_condition='RI',
+            created_by=self.admin,
+        )
+
+        # Act
+        customer.price_list = price_list
+        customer.updated_by = self.admin
+        customer.save()
+
+        # Assert
+        log = AuditLog.objects.filter(
+            event_type=AuditEvent.CLIENTE_UPDATED,
+            object_id=str(customer.pk),
+        ).order_by('-id').first()
+        self.assertIsNotNone(log)
+        self.assertEqual(log.user, self.admin)
+        self.assertEqual(
+            log.changes['price_list'],
+            {'old': None, 'new': str(price_list)},
+        )

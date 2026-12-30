@@ -28,7 +28,7 @@ def customer_post_save(sender, instance, created, **kwargs):
         AuditLog.objects.create(
             event_type=AuditEvent.CLIENTE_CREATED,
             user=instance.created_by,
-            object_repr=str(instance),
+            object_repr=str(instance)[:200],
             content_object=instance,
             changes=changes_json
         )
@@ -52,8 +52,8 @@ def customer_pre_save(sender, instance, **kwargs):
                 new_val = getattr(instance, field)
                 old_val = getattr(old, field)
                 
-                # Manejo especial para FK (segmento)
-                if field == 'customer_segment':
+                # Manejo especial para FKs (evita TypeError al serializar a JSON)
+                if field in ('customer_segment', 'price_list'):
                     new_val = str(new_val) if new_val else None
                     old_val = str(old_val) if old_val else None
                 
@@ -67,7 +67,7 @@ def customer_pre_save(sender, instance, **kwargs):
                 AuditLog.objects.create(
                     event_type=AuditEvent.CLIENTE_UPDATED,
                     user=instance.updated_by,
-                    object_repr=str(instance),
+                    object_repr=str(instance)[:200],
                     content_object=instance,
                     changes=changes
                 )
