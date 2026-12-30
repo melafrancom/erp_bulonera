@@ -37,6 +37,7 @@ import requests
 from requests.exceptions import ConnectionError, RequestException, Timeout
 
 from afip.clients.ssl_adapter import crear_session_afip
+from afip.utils.log_sanitizer import redactar_xml_arca
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +138,10 @@ class WSPadronClient:
             f"[WSPadron] getPersona → {self.endpoint} "
             f"(cuit={cuit_limpio}, repr={cuit_repr_limpio})"
         )
-        logger.debug(f"[WSPadron] SOAP Request:\n{soap}")
+        logger.debug(
+            f"[WSPadron] SOAP Request:\n"
+            f"{redactar_xml_arca(soap, secrets=(token, sign))}"
+        )
 
         try:
             session = crear_session_afip()
@@ -156,7 +160,10 @@ class WSPadronClient:
             if response.status_code not in (200, 500):
                 response.raise_for_status()
 
-            logger.info(f"[WSPadron] HTTP {response.status_code} — XML completo:\n{response.text}")
+            # POR QUÉ: No loguear response.text en INFO ni DEBUG (contiene PII y datos fiscales).
+            logger.debug(
+                f"[WSPadron] HTTP {response.status_code} ({len(response.text)} bytes recibidos)"
+            )
             return self._parsear_respuesta(response.text, cuit_limpio)
 
         except Timeout:
@@ -305,8 +312,9 @@ class WSPadronClient:
         # ── Formatear CUIT ────────────────────────────────────────────
         cuit_fmt = self._formatear_cuit(cuit_consultar)
 
+        # POR QUÉ: Omitir razon_social del log INFO para no exponer PII fiscal en logs operativos (AF4).
         logger.info(
-            f"[WSPadron] ✅ {cuit_fmt} — {razon_social} — {condicion_iva_label}"
+            f"[WSPadron] Consulta exitosa — CUIT {cuit_fmt} — {condicion_iva_label}"
         )
 
         return {
@@ -367,11 +375,10 @@ class WSPadronClient:
                 break
 
         if not ids_impuesto_activos and datos_mono is None:
-            import xml.etree.ElementTree as ET
-            persona_xml = ET.tostring(persona_return_elem, encoding='unicode')
+            # POR QUÉ: Evitar volcar <personaReturn> completo en logs (contiene PII fiscal).
             logger.warning(
-                f"[WSPadron] ⚠️ SIN IMPUESTOS DETECTADOS. "
-                f"Volcando XML del elemento <personaReturn>:\n{persona_xml}"
+                "[WSPadron] Sin impuestos activos ni datosMonotributo detectados en personaReturn "
+                "(detalle XML omitido por protección de PII)."
             )
         else:
             logger.info(f"[WSPadron] IDs de impuesto ACTIVOS detectados: {ids_impuesto_activos}")

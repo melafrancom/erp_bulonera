@@ -7,10 +7,9 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import status
 from django.conf import settings
-from django.contrib.admin.views.decorators import staff_member_required
-from django.views.decorators.http import require_http_methods
 from afip.clients.ws_padron_client import WSPadronClient
 from afip.models import ConfiguracionARCA
+from afip.utils.log_sanitizer import redactar_xml_arca
 import logging
 
 logger = logging.getLogger(__name__)
@@ -18,12 +17,17 @@ logger = logging.getLogger(__name__)
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
-@staff_member_required
 def debug_padron_xml(request):
     """
     DEBUG ENDPOINT: Consulta AFIP y retorna el XML crudo (sin parsear).
     Solo para admins en modo DEBUG. Uso: GET /afip/api/debug/padron/?cuit={CUIT}
     """
+    if not getattr(request.user, 'is_admin', False):
+        return Response(
+            {'error': 'Acceso restringido a administradores.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
     if not settings.DEBUG:
         return Response(
             {'error': 'Este endpoint de depuración solo está disponible cuando DEBUG=True.'},
@@ -84,12 +88,12 @@ def debug_padron_xml(request):
         )
         
         xml_raw = response.text
-        
-        # Redactar token y sign para prevenir fuga de secretos
-        soap_request_redacted = (
-            soap_request
-            .replace(token_res['token'], '[REDACTED_TOKEN]')
-            .replace(token_res['sign'], '[REDACTED_SIGN]')
+        result = padron._parsear_respuesta(xml_raw, cuit_limpio)
+
+        # Redactar token y sign con sanitizador fail-closed
+        soap_request_redacted = redactar_xml_arca(
+            soap_request,
+            secrets=(token_res.get('token', ''), token_res.get('sign', '')),
         )
         
         return Response({
@@ -105,4 +109,7 @@ def debug_padron_xml(request):
     
     except Exception as e:
         logger.exception(f"[DEBUG PADRON] Error en CUIT {cuit}: {e}")
-        return Response({'error': str(e), 'type': type(e).__name__}, status=500)
+        return Response(
+            {'error': 'Error interno consultando el Padrón de ARCA.'},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )

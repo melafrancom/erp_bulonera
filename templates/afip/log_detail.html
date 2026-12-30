@@ -1,5 +1,5 @@
 {% extends 'base/base.html' %}
-{% load static %}
+{% load static afip_tags %}
 
 {% block title %}Log #{{ log.pk }} | ERP Bulonera Alvear{% endblock %}
 
@@ -116,7 +116,7 @@
         <i data-lucide="send" class="w-4 h-4 text-blue-400"></i> Request XML
       </h3>
       <div class="bg-black/50 rounded-2xl p-5 shadow-inner overflow-hidden border border-gray-800/50 text-blue-300 dark:text-blue-400">
-        <pre class="text-[11px] whitespace-pre-wrap break-all max-h-96 overflow-y-auto font-mono leading-relaxed tracking-tight">{{ log.request_xml }}</pre>
+        <pre class="text-[11px] whitespace-pre-wrap break-all max-h-96 overflow-y-auto font-mono leading-relaxed tracking-tight">{{ log.request_xml|redact_arca_xml }}</pre>
       </div>
     </div>
     {% endif %}
