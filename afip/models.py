@@ -246,7 +246,11 @@ class Comprobante(models.Model):
         validators=[MinValueValidator(1), MaxValueValidator(9999)]
     )
     numero = models.IntegerField(
-        validators=[MinValueValidator(1)]
+        null=True,
+        blank=True,
+        default=None,
+        validators=[MinValueValidator(1)],
+        help_text="Número fiscal asignado al enviar/autorizar en ARCA (NULL en borradores y rechazados)"
     )
     
     # Fechas
@@ -348,14 +352,16 @@ class Comprobante(models.Model):
     def __str__(self):
         tipo = dict(TipoComprob.choices()).get(self.tipo_compr, 'Desc')
         pv = self.punto_venta or 0
-        num = self.numero or 0
-        return f"{tipo} {pv:04d}-{num:08d}"
+        if self.numero is None:
+            return f"{tipo} {pv:04d}-BORRADOR"
+        return f"{tipo} {pv:04d}-{self.numero:08d}"
     
     @property
     def numero_completo(self):
         pv = self.punto_venta or 0
-        num = self.numero or 0
-        return f"{pv:04d}-{num:08d}"
+        if self.numero is None:
+            return f"{pv:04d}-BORRADOR"
+        return f"{pv:04d}-{self.numero:08d}"
     
     def puede_emitirse(self):
         """¿El comprobante está listo para emitir?"""
@@ -375,12 +381,21 @@ class Comprobante(models.Model):
         self.error_msg = ''
         self.save(update_fields=['estado', 'numero', 'cae', 'fecha_vto_cae', 'respuesta_arca_json', 'error_msg'])
     
-    def marcar_como_rechazado(self, error_msg, respuesta_json):
-        """Marca como rechazado."""
+    def marcar_como_rechazado(self, error_msg, respuesta_json, liberar_numero=False):
+        """
+        Marca como rechazado.
+
+        Cuando ARCA confirma que no consumió el número (Resultado='R' o código 602),
+        liberar_numero=True limpia numero=None para evitar colisiones unique_together.
+        """
         self.estado = 'RECHAZADO'
         self.error_msg = error_msg
         self.respuesta_arca_json = respuesta_json
-        self.save(update_fields=['estado', 'error_msg', 'respuesta_arca_json'])
+        update_fields = ['estado', 'error_msg', 'respuesta_arca_json', 'actualizado_en']
+        if liberar_numero:
+            self.numero = None
+            update_fields.append('numero')
+        self.save(update_fields=update_fields)
 
 # ============================================================================
 # DETALLES DE COMPROBANTES

@@ -83,8 +83,10 @@ class Invoice(BaseModel):
     # ── Identificación fiscal ─────────────────────────────────────
     number = models.CharField(
         max_length=50,
+        blank=True,
+        default='',
         db_index=True,
-        help_text='Número completo: PPPP-NNNNNNNN'
+        help_text='Número completo: PPPP-NNNNNNNN (vacío en borradores)'
     )
     tipo_comprobante = models.IntegerField(
         choices=TIPO_COMPROBANTE_CHOICES,
@@ -96,9 +98,11 @@ class Invoice(BaseModel):
         validators=[MinValueValidator(1), MaxValueValidator(9999)]
     )
     numero_secuencial = models.IntegerField(
-        default=1,
+        null=True,
+        blank=True,
+        default=None,
         validators=[MinValueValidator(1)],
-        help_text='Número secuencial dentro del punto de venta'
+        help_text='Número secuencial definitivo dentro del punto de venta (NULL en borradores/rechazadas)'
     )
 
     # ── Datos del cliente (snapshot al emitir) ────────────────────
@@ -217,10 +221,13 @@ class Invoice(BaseModel):
 
     def __str__(self):
         tipo_display = dict(self.TIPO_COMPROBANTE_CHOICES).get(self.tipo_comprobante, '?')
-        return f"{tipo_display} {self.number}"
+        ident = self.number or f"Borrador #{self.pk or 'nuevo'}"
+        return f"{tipo_display} {ident}"
 
     @property
     def numero_completo(self):
+        if self.numero_secuencial is None:
+            return 'BORRADOR'
         return f"{self.punto_venta:04d}-{self.numero_secuencial:08d}"
 
     @property
