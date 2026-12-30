@@ -8,7 +8,9 @@ from afip.services.facturacion_service import FacturacionService
 from bills.services import facturar_venta
 from bills.models import Invoice
 
-@pytest.mark.django_db
+# POR QUÉ: transaction=True porque FacturacionService prohíbe ejecutarse dentro
+# de una transacción BD abierta (connection.in_atomic_block).
+@pytest.mark.django_db(transaction=True)
 class TestAFIPE2EFlow:
     """
     Test End-to-End (E2E) simulado para la app AFIP.

@@ -81,6 +81,31 @@ class TestAFIPWebViews:
         response = client.get(reverse('afip_web:consultar_cuit'))
         assert response.status_code == 200
 
+    def test_log_detail_renders_redacted_xml_for_legacy_unredacted_row(
+        self, client, setup_users_and_config
+    ):
+        """AF3: Defensa en lectura para LogARCA histórico persistido antes de la sanitización."""
+        config, operator, manager, admin = setup_users_and_config
+        log = LogARCA.objects.create(
+            tipo='FE_AUTORIZAR',
+            cuit=config.empresa_cuit,
+            servicio='wsfe',
+            request_xml=(
+                '<soap><ar:Token>LEGACY_12H_TOKEN</ar:Token>'
+                '<ar:Sign>LEGACY_12H_SIGN</ar:Sign></soap>'
+            ),
+            response_code=200,
+        )
+
+        client.force_login(admin)
+        response = client.get(reverse('afip_web:log_detail', kwargs={'pk': log.pk}))
+
+        assert response.status_code == 200
+        body = response.content.decode('utf-8')
+        assert '[REDACTED]' in body
+        assert 'LEGACY_12H_TOKEN' not in body
+        assert 'LEGACY_12H_SIGN' not in body
+
 
 @pytest.mark.django_db
 class TestAFIPAdminPermissions:
