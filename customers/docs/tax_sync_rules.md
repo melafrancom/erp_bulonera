@@ -39,7 +39,7 @@ Debido a inconsistencias comunes en los padrones impositivos o restricciones tem
 flowchart TD
     Start[Sincronizar IVA] --> CheckCUIT{¿CUIT es válido de 11 dígitos?}
     CheckCUIT -->|No| Skip[Ignorar consulta]
-    CheckCUIT -->|Sí| AFIP[Consultar AFIP WSPadronClient]
+    CheckCUIT -->|Sí| AFIP[Delegar en afip.services.padron_service.consultar_padron_afip]
     
     AFIP -->|Fallo Red / Error| EndLog[Registrar Error en Log]
     AFIP -->|Éxito: Retorna Condición| CheckCF{¿Condición es 'CF' Consumidor Final?}
@@ -56,3 +56,5 @@ Cuando el padrón de AFIP no tiene registros impositivos actualizados de un CUIT
 Si el cliente es una empresa y localmente ya está configurado como **Responsable Inscripto (RI)** (lo cual fue validado por su documentación física de IVA), sobreescribir este dato con `'CF'` causaría que el sistema emita Facturas B en lugar de Facturas A, generando un problema fiscal grave.
 
 Por lo tanto, el sistema **nunca** sobrescribe con `'CF'` a un cliente que localmente ya posee una condición de IVA más específica (`'RI'`, `'MONO'`, `'EX'`).
+
+Además, la actualización automática limpia temporalmente `customer.updated_by` alrededor de `save(update_fields=['tax_condition'])` (restaurándolo en `finally`) para que la señal `customer_pre_save` registre el `AuditLog` como cambio de sistema (`user=None`) sin sobrescribir la columna `updated_by` en BD ni mutar el objeto en memoria. Los logs de `customers.services` identifican al cliente únicamente por `customer_id`.

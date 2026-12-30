@@ -1,10 +1,13 @@
 import pytest
 from decimal import Decimal
+from unittest.mock import patch
 from django.test import TestCase
 from django.utils import timezone
 
+from common.constants import AuditEvent
+from common.models import AuditLog
 from customers.models import Customer
-from customers.services import CuentaCorrienteService
+from customers.services import CuentaCorrienteService, sincronizar_condicion_iva
 from sales.models import Sale, SaleItem
 from products.models import Product, Category
 from core.models import User
@@ -217,4 +220,166 @@ class CuentaCorrienteServiceTests(TestCase):
         self.assertEqual(estado['aging']['current'], Decimal('1000.00'))
         self.assertEqual(estado['aging']['days_30_60'], Decimal('2000.00'))
         self.assertEqual(estado['aging']['over_90'], Decimal('5000.00'))
+
+
+class SincronizarCondicionIvaTests(TestCase):
+    """Tests de delegación a consultar_padron_afip, protección IVA, AuditLog y logs sin PII."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username='syncadmin',
+            password='password123',
+            role='admin',
+        )
+        self.customer = Customer.objects.create(
+            business_name='Cliente Fiscal Sensible SA',
+            cuit_cuil='30-70707070-2',
+            tax_condition='CF',
+            created_by=self.user,
+            updated_by=self.user,
+        )
+
+    @patch('customers.services.consultar_padron_afip')
+    def test_skips_padron_call_when_cuit_missing_or_invalid_length_or_non_digit(self, mock_padron):
+        for bad_cuit in ('', '20123456', '2012345678A'):
+            with self.subTest(cuit=bad_cuit):
+                self.customer.cuit_cuil = bad_cuit
+                sincronizar_condicion_iva(self.customer)
+        mock_padron.assert_not_called()
+
+    @patch('customers.services.consultar_padron_afip')
+    def test_delegates_to_consultar_padron_afip_with_normalized_cuit(self, mock_padron):
+        # Arrange
+        mock_padron.return_value = {'success': True, 'condicion_iva': 'RI'}
+
+        # Act
+        sincronizar_condicion_iva(self.customer)
+
+        # Assert
+        mock_padron.assert_called_once_with('30707070702')
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.tax_condition, 'RI')
+
+    @patch('customers.services.consultar_padron_afip')
+    def test_updates_tax_condition_and_records_system_audit_log_preserving_updated_by(
+        self, mock_padron
+    ):
+        # Arrange
+        mock_padron.return_value = {'success': True, 'condicion_iva': 'MONO'}
+        before_count = AuditLog.objects.filter(
+            event_type=AuditEvent.CLIENTE_UPDATED,
+            object_id=str(self.customer.pk),
+        ).count()
+
+        # Act
+        sincronizar_condicion_iva(self.customer)
+
+        # Assert: objeto en memoria y BD conservan updated_by; AuditLog queda como sistema (user=None)
+        self.assertEqual(self.customer.tax_condition, 'MONO')
+        self.assertEqual(self.customer.updated_by, self.user)
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.tax_condition, 'MONO')
+        self.assertEqual(self.customer.updated_by, self.user)
+
+        logs = AuditLog.objects.filter(
+            event_type=AuditEvent.CLIENTE_UPDATED,
+            object_id=str(self.customer.pk),
+        ).order_by('-id')
+        self.assertEqual(logs.count(), before_count + 1)
+        latest = logs.first()
+        self.assertIsNone(latest.user)
+        self.assertEqual(latest.changes['tax_condition'], {'old': 'CF', 'new': 'MONO'})
+
+    @patch('customers.services.consultar_padron_afip')
+    def test_protects_ri_mono_ex_against_degradation_to_cf(self, mock_padron):
+        mock_padron.return_value = {'success': True, 'condicion_iva': 'CF'}
+        for cond in ('RI', 'MONO', 'EX'):
+            with self.subTest(cond=cond):
+                self.customer.tax_condition = cond
+                self.customer.save(update_fields=['tax_condition'])
+                before_logs = AuditLog.objects.filter(
+                    event_type=AuditEvent.CLIENTE_UPDATED,
+                    object_id=str(self.customer.pk),
+                ).count()
+
+                sincronizar_condicion_iva(self.customer)
+
+                self.customer.refresh_from_db()
+                self.assertEqual(self.customer.tax_condition, cond)
+                after_logs = AuditLog.objects.filter(
+                    event_type=AuditEvent.CLIENTE_UPDATED,
+                    object_id=str(self.customer.pk),
+                ).count()
+                self.assertEqual(after_logs, before_logs)
+
+    @patch('customers.services.consultar_padron_afip')
+    def test_same_tax_condition_is_noop_and_creates_no_audit_log(self, mock_padron):
+        mock_padron.return_value = {'success': True, 'condicion_iva': 'CF'}
+        before_logs = AuditLog.objects.filter(
+            event_type=AuditEvent.CLIENTE_UPDATED,
+            object_id=str(self.customer.pk),
+        ).count()
+
+        sincronizar_condicion_iva(self.customer)
+
+        after_logs = AuditLog.objects.filter(
+            event_type=AuditEvent.CLIENTE_UPDATED,
+            object_id=str(self.customer.pk),
+        ).count()
+        self.assertEqual(after_logs, before_logs)
+
+    @patch('customers.services.consultar_padron_afip')
+    def test_logs_use_customer_id_only_and_omit_pii(self, mock_padron):
+        # Caso 1: actualización exitosa
+        mock_padron.return_value = {
+            'success': True,
+            'condicion_iva': 'RI',
+            'razon_social': 'RAZON PRIVADA SA',
+            'domicilio': 'CALLE SECRETA 123',
+        }
+        with self.assertLogs('customers.services', level='DEBUG') as cm_ok:
+            sincronizar_condicion_iva(self.customer)
+
+        # Caso 2: condicion_iva ausente con datos sensibles en payload
+        mock_padron.return_value = {
+            'success': True,
+            'condicion_iva': '',
+            'razon_social': 'RAZON PRIVADA SA',
+            'domicilio': 'CALLE SECRETA 123',
+        }
+        with self.assertLogs('customers.services', level='DEBUG') as cm_missing:
+            sincronizar_condicion_iva(self.customer)
+
+        all_logs = '\n'.join(cm_ok.output + cm_missing.output)
+        self.assertIn(f'customer_id={self.customer.pk}', all_logs)
+        for sensitive in ('Cliente Fiscal Sensible SA', '30-70707070-2', '30707070702', 'RAZON PRIVADA SA', 'CALLE SECRETA 123'):
+            self.assertNotIn(sensitive, all_logs)
+
+    @patch('customers.services.consultar_padron_afip')
+    def test_padron_error_or_exception_does_not_raise_or_modify_customer(self, mock_padron):
+        before_logs = AuditLog.objects.filter(
+            event_type=AuditEvent.CLIENTE_UPDATED,
+            object_id=str(self.customer.pk),
+        ).count()
+
+        for case, kwargs in (
+            ('error_dict', {'return_value': {'success': False, 'error': 'No hay config ARCA activa'}}),
+            ('exception', {'side_effect': RuntimeError('boom')}),
+        ):
+            with self.subTest(case=case):
+                mock_padron.return_value = None
+                mock_padron.side_effect = None
+                for attr, val in kwargs.items():
+                    setattr(mock_padron, attr, val)
+
+                sincronizar_condicion_iva(self.customer)
+
+                self.customer.refresh_from_db()
+                self.assertEqual(self.customer.tax_condition, 'CF')
+
+        after_logs = AuditLog.objects.filter(
+            event_type=AuditEvent.CLIENTE_UPDATED,
+            object_id=str(self.customer.pk),
+        ).count()
+        self.assertEqual(after_logs, before_logs)
 

@@ -1,8 +1,6 @@
 import logging
 from customers.models import Customer
-from afip.models import ConfiguracionARCA
-from afip.clients.wsaa_client import WSAAClient
-from afip.clients.ws_padron_client import WSPadronClient
+from afip.services.padron_service import consultar_padron_afip
 
 logger = logging.getLogger(__name__)
 
@@ -13,101 +11,92 @@ _CONDICIONES_CON_DATOS_FISCALES = {'RI', 'MONO', 'EX'}
 
 def sincronizar_condicion_iva(customer: Customer):
     """
-    Consulta el Padrón ARCA y actualiza tax_condition del cliente.
+    Consulta el Padrón ARCA vía `consultar_padron_afip` y actualiza `tax_condition`.
 
-    REGLA DE PROTECCIÓN: si AFIP retorna 'CF' y el cliente ya
-    tiene una condición más específica (RI, MONO, EX), se PRESERVA la
-    condición existente. Solo se sobreescribe si AFIP retorna una
-    condición positiva (RI, MONO, EX) o si el cliente aún no tenía
-    condición asignada.
+    REGLA: Si ARCA retorna `'CF'` y el cliente ya posee una condición fiscal más
+    específica (`RI`, `MONO`, `EX`), se preserva la condición local.
+    Efectos secundarios: al actualizar `tax_condition`, la señal `customer_pre_save`
+    genera un `AuditLog` atribuido al sistema (`user=None`) sin modificar `updated_by`.
     """
     if not customer.cuit_cuil:
-        logger.debug(f"[Customers] {customer} no tiene CUIT, skipping IVA sync")
+        logger.debug("[Customers] customer_id=%s sin CUIT, omitiendo sync IVA", customer.pk)
         return
 
-    cuit_limpio = customer.cuit_cuil.replace('-', '')
-    if len(cuit_limpio) != 11:
-        logger.debug(f"[Customers] {customer} tiene CUIT inválido ({cuit_limpio}), skipping IVA sync")
+    cuit_limpio = customer.cuit_cuil.replace('-', '').replace(' ', '').strip()
+    if len(cuit_limpio) != 11 or not cuit_limpio.isdigit():
+        logger.debug("[Customers] customer_id=%s con CUIT inválido, omitiendo sync IVA", customer.pk)
         return
 
     logger.info(
-        f"[Customers] Iniciando sincronización IVA para {customer} "
-        f"(CUIT: {cuit_limpio}, estado actual: {customer.tax_condition})"
+        "[Customers] Iniciando sync IVA para customer_id=%s (estado_actual=%s)",
+        customer.pk,
+        customer.tax_condition,
     )
 
     try:
-        config = ConfiguracionARCA.objects.get(activo=True)
-    except ConfiguracionARCA.DoesNotExist:
-        logger.warning(f"[Customers] No hay config ARCA activa para sincronizar {customer}")
-        return
+        result = consultar_padron_afip(cuit_limpio)
 
-    try:
-        wsaa = WSAAClient(
-            ambiente=config.ambiente,
-            cert_path=config.ruta_certificado,
-            cuit=config.empresa_cuit
-        )
-        token_res = wsaa.obtener_ticket_acceso(servicio='ws_sr_constancia_inscripcion', usar_cache=True)
-        if not token_res.get('success'):
-            logger.error(f"[Customers] Error WSAA al sincronizar {customer}: {token_res.get('error')}")
+        if not result.get('success'):
+            logger.error(
+                "[Customers] Error en consulta Padrón ARCA para customer_id=%s",
+                customer.pk,
+            )
             return
 
-        logger.debug(f"[Customers] Token WSAA obtenido para {customer}")
+        nueva_cond = result.get('condicion_iva')
+        if not nueva_cond:
+            logger.warning(
+                "[Customers] Padrón ARCA no retornó condicion_iva para customer_id=%s",
+                customer.pk,
+            )
+            return
 
-        padron = WSPadronClient(ambiente=config.ambiente)
-        result = padron.get_persona(
-            token=token_res['token'],
-            sign=token_res['sign'],
-            cuit_representada=config.empresa_cuit,
-            cuit_consultar=cuit_limpio,
+        logger.info(
+            "[Customers] Padrón ARCA retornó condicion_iva='%s' para customer_id=%s",
+            nueva_cond,
+            customer.pk,
         )
 
-        if result.get('success'):
-            nueva_cond = result.get('condicion_iva')
-            if not nueva_cond:
-                logger.warning(
-                    f"[Customers] AFIP NO retornó condicion_iva para {customer}: {result}"
-                )
-                return
-
-            logger.info(
-                f"[Customers] AFIP retornó condicion_iva='{nueva_cond}' "
-                f"para {customer} (CUIT: {cuit_limpio})"
+        # REGLA: Si ARCA retorna 'CF' pero el cliente ya tiene una condición fiscal
+        # específica, preservar el valor local para no degradar Factura A a B.
+        if nueva_cond == 'CF' and customer.tax_condition in _CONDICIONES_CON_DATOS_FISCALES:
+            logger.warning(
+                "[Customers] PROTECCIÓN: ARCA retornó 'CF' para customer_id=%s "
+                "pero se preserva '%s'",
+                customer.pk,
+                customer.tax_condition,
             )
+            return
 
-            # ── REGLA DE PROTECCIÓN ──────────────────────────────
-            # Si AFIP retorna 'CF' pero el cliente ya tiene una condición
-            # más específica asignada manualmente, NO sobreescribir.
-            if nueva_cond == 'CF' and customer.tax_condition in _CONDICIONES_CON_DATOS_FISCALES:
-                logger.warning(
-                    f"[Customers] ⚠️ PROTECCIÓN: AFIP retornó 'CF' pero el cliente "
-                    f"ya tiene '{customer.tax_condition}' (posiblemente asignado "
-                    f"manualmente). Se PRESERVA la condición existente."
-                )
-                return
-
-            if nueva_cond != customer.tax_condition:
-                old_cond = customer.tax_condition
-                customer.tax_condition = nueva_cond
+        if nueva_cond != customer.tax_condition:
+            old_cond = customer.tax_condition
+            customer.tax_condition = nueva_cond
+            # POR QUÉ: customer_pre_save atribuye AuditLog a instance.updated_by;
+            # limpiarlo temporalmente marca el cambio como sincronización automática
+            # del sistema sin alterar la columna DB ni el objeto en memoria.
+            original_updated_by = customer.updated_by
+            customer.updated_by = None
+            try:
                 customer.save(update_fields=['tax_condition'])
-                logger.info(
-                    f"[Customers] ✓ Condición IVA de {customer} actualizada: "
-                    f"{old_cond} → {nueva_cond}"
-                )
-            else:
-                logger.info(
-                    f"[Customers] Condición IVA de {customer} sin cambios "
-                    f"(ya es {nueva_cond})"
-                )
-        else:
-            logger.error(
-                f"[Customers] Error en respuesta AFIP para {customer}: "
-                f"{result.get('error', 'desconocido')}"
+            finally:
+                customer.updated_by = original_updated_by
+            logger.info(
+                "[Customers] Condición IVA actualizada para customer_id=%s: %s -> %s",
+                customer.pk,
+                old_cond,
+                nueva_cond,
             )
-    except Exception as e:
+        else:
+            logger.info(
+                "[Customers] Condición IVA sin cambios para customer_id=%s (%s)",
+                customer.pk,
+                nueva_cond,
+            )
+    except Exception:
         logger.error(
-            f"[Customers] Error inesperado al sincronizar condición IVA de {customer}: {e}",
-            exc_info=True
+            "[Customers] Error inesperado al sincronizar condición IVA de customer_id=%s",
+            customer.pk,
+            exc_info=True,
         )
 
 

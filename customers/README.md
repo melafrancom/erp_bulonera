@@ -31,7 +31,7 @@ El módulo `customers` centraliza el CRM (Customer Relationship Management) del 
 *   **`CustomerNote`**: Notas y comentarios importantes para el seguimiento de la relación comercial con el cliente. Hereda de `BaseModel` (Soft-delete: Sí).
 
 ## ⚡ Servicios Críticos (`services.py`)
-*   `sincronizar_condicion_iva(customer)`: Consulta mediante el cliente WSAA el padrón impositivo de AFIP. Actualiza la condición de IVA local y cuenta con una regla de protección que previene la sobreescritura accidental a Consumidor Final si ya existía una condición de IVA más específica (Responsable Inscripto o Monotributista) asignada localmente.
+*   `sincronizar_condicion_iva(customer)`: Delega en `afip.services.padron_service.consultar_padron_afip` para consultar el Padrón ARCA. Actualiza `tax_condition` local preservando la protección contra degradación accidental a Consumidor Final (`RI`, `MONO`, `EX`), registra logs solo con `customer_id` (sin PII) y atribuye el `AuditLog` resultante al sistema (`user=None`) sin alterar `customer.updated_by` en BD ni en memoria.
 *   `CuentaCorrienteService`: Orquestador central de la cuenta corriente (optimizado con consultas SQL agregadas `annotate(Sum(Case(When(...))))` para evitar N+1 queries):
     *   `calcular_deuda_total(customer)`: Suma de saldos pendientes de ventas a crédito no canceladas.
     *   `calcular_credito_disponible(customer)`: Límite de crédito menos la deuda actual.
