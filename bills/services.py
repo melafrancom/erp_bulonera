@@ -32,15 +32,18 @@ MAPA_CONDICION_IVA_AFIP = {
 }
 
 
-@transaction.atomic
 def facturar_venta(sale, user, tipo_comprobante=None, async_emission=True, item_overrides=None):
     """
     Factura una venta: crea Invoice (bills), Comprobante (afip), y envía a ARCA.
 
+    # POR QUÉ: Sin @transaction.atomic envolvente porque las llamadas de red a
+    # Padrón y WSFEv1 deben ejecutarse fuera de transacciones BD para no retener
+    # locks ni revertir un CAE/PENDIENTE ya enviado ante errores posteriores.
+
     Args:
         sale: Instancia de sales.Sale confirmada
         user: Usuario que solicita la facturación
-        tipo_comprobante: Forzar tipo (1=A, 6=B). Si None, se auto-detecta.
+        tipo_comprobante: Opcional; si se informa, debe coincidir con el derivado server-side.
         async_emission: Si True, envía a ARCA via Celery. Si False, sincrónico.
         item_overrides: Lista opcional de dicts [{'sale_item_id': X, 'producto_nombre': '...'}, ...]
                         para personalizar la descripción fiscal del producto.
@@ -49,7 +52,7 @@ def facturar_venta(sale, user, tipo_comprobante=None, async_emission=True, item_
         dict con {success, invoice_id, comprobante_id, message}
 
     Raises:
-        ValueError: Si la venta no puede facturarse
+        ValueError: Si la venta no puede facturarse o el tipo no corresponde al receptor.
     """
     from sales.models import Sale
     from bills.models import Invoice, InvoiceItem
@@ -60,33 +63,8 @@ def facturar_venta(sale, user, tipo_comprobante=None, async_emission=True, item_
         mapear_alicuota_iva,
     )
 
-    # Lock pesimista de la venta para serializar emisiones concurrentes y refrescar estado
-    sale = Sale.objects.select_for_update().get(pk=sale.pk)
-
-    # ── Validaciones ──────────────────────────────────────────
-    if not sale.can_be_invoiced():
-        raise ValueError(
-            f'Venta {sale.number} no puede facturarse. '
-            f'Estado: {sale.status}, '
-            f'Fiscal: {sale.fiscal_status}'
-        )
-    
-    # Validar que tenga medio de pago seleccionado
-    if not sale.payment_method:
-        raise ValueError(
-            f'Debe seleccionar un medio de pago para la venta {sale.number} antes de facturar.'
-        )
-
-    # Verificar que no tenga factura previa (solo comprobantes tipo factura A o B)
-    factura_previa = sale.facturas.filter(tipo_comprobante__in=[1, 6]).first()
-    if factura_previa:
-        raise ValueError(
-            f'Venta {sale.number} ya tiene factura: {factura_previa.number}'
-        )
-
-    # ── Obtener datos del cliente ─────────────────────────────
+    # Sincronización IVA con Padrón (red) fuera de cualquier transacción BD
     customer = sale.customer
-    # Intento de sincronizar la condición frente al IVA con AFIP automáticamente
     if customer and customer.cuit_cuil:
         try:
             from customers.services import sincronizar_condicion_iva
@@ -96,111 +74,123 @@ def facturar_venta(sale, user, tipo_comprobante=None, async_emission=True, item_
         except Exception as e:
             logger.warning(f"[BILLS] No se pudo sincronizar IVA de cliente {customer}: {e}")
 
-    if customer:
-        cliente_cuit = customer.cuit_cuil.replace('-', '')
-        cliente_razon_social = customer.business_name
-        condicion_iva = customer.tax_condition
-        cliente_domicilio = customer.billing_address or ''
-    else:
-        # Venta walk-in (sin FK de cliente)
-        cliente_cuit = getattr(sale, 'customer_cuit', '') or ''
-        cliente_cuit = cliente_cuit.replace('-', '')
-        cliente_razon_social = getattr(sale, 'customer_name', '') or 'Consumidor Final'
-        condicion_iva = 'CF'
-        cliente_domicilio = ''
-
-    # ── Determinar tipo de comprobante ────────────────────────
-    if tipo_comprobante is None:
-        # La empresa es RI (Responsable Inscripto)
-        tipo_comprobante = determinar_tipo_comprobante('RI', condicion_iva)
-
-    # ── Tipo y número de documento ────────────────────────────
-    doc_tipo, doc_nro = mapear_tipo_documento(condicion_iva, cliente_cuit)
-
-    # ── Obtener configuración ARCA ────────────────────────────
-    try:
-        config = ConfiguracionARCA.objects.get(activo=True)
-    except ConfiguracionARCA.DoesNotExist:
-        raise ValueError(
-            'No hay configuración ARCA activa. '
-            'Crear en Admin: /admin/afip/configuracionarca/add/'
-        )
-    except ConfiguracionARCA.MultipleObjectsReturned:
-        config = ConfiguracionARCA.objects.filter(activo=True).first()
-
-    punto_venta = config.punto_venta
-
-    # Validar que el cliente no es la misma empresa (ARCA error 10069)
-    if cliente_cuit == str(config.empresa_cuit):
-        raise ValueError(
-            f'No se puede emitir una factura donde el receptor ({cliente_cuit}) '
-            f'es el mismo que el emisor ({config.empresa_cuit}). '
-            f'Cambiá el cliente de la venta.'
-        )
-
-    # ── Calcular montos desde SaleItems ───────────────────────
-    items = sale.items.all().order_by('line_order')
-    if not items.exists():
-        raise ValueError(f'Venta {sale.number} no tiene items')
-
-    # Mapeo de overrides de nombres si fueron proporcionados
-    overrides_dict = {}
-    if item_overrides:
-        for ov in item_overrides:
-            if isinstance(ov, dict) and ov.get('sale_item_id') and ov.get('producto_nombre'):
-                overrides_dict[ov['sale_item_id']] = str(ov['producto_nombre']).strip()
-
-    lineas = []
-    total_neto = Decimal('0')
-    total_iva = Decimal('0')
-    total_descuento = Decimal('0')
-
-    for idx, item in enumerate(items, start=1):
-        subtotal_con_desc = item.subtotal_with_discount
-        iva_monto = item.tax_amount
-        alicuota = item.tax_percentage
-
-        original_nombre = getattr(item, 'display_name', None) or (item.product.name if hasattr(item.product, 'name') else str(item.product))
-        nombre_final = overrides_dict.get(item.id) or original_nombre
-
-        lineas.append({
-            'numero_linea': idx,
-            'producto_nombre': nombre_final,
-            'producto_codigo': getattr(item.product, 'code', getattr(item.product, 'sku', '')),
-            'cantidad': item.quantity,
-            'precio_unitario': item.unit_price,
-            'descuento': item.discount_amount,
-            'subtotal': subtotal_con_desc,
-            'alicuota_iva': alicuota,
-            'monto_iva': iva_monto,
-            'total': item.total,
-        })
-
-        total_neto += subtotal_con_desc
-        total_iva += iva_monto
-        total_descuento += item.discount_amount
-
-    monto_total = total_neto + total_iva
-
-    # ── Crear todo en transaction ─────────────────────────────
+    # ── Transacción local corta (validaciones + creación de borradores sin número) ──
     with transaction.atomic():
-        # 1. Consultar último número para auto-numerar localmente
-        last_invoice = Invoice.objects.filter(
-            tipo_comprobante=tipo_comprobante,
-            punto_venta=punto_venta
-        ).aggregate(Max('numero_secuencial'))
-        
-        numero_secuencial = (last_invoice['numero_secuencial__max'] or 0) + 1
+        # Lock pesimista de la venta para serializar emisiones concurrentes y refrescar estado
+        sale = Sale.objects.select_for_update().get(pk=sale.pk)
 
-        # 2. Crear Invoice
+        if not sale.can_be_invoiced():
+            raise ValueError(
+                f'Venta {sale.number} no puede facturarse. '
+                f'Estado: {sale.status}, '
+                f'Fiscal: {sale.fiscal_status}'
+            )
+
+        if not sale.payment_method:
+            raise ValueError(
+                f'Debe seleccionar un medio de pago para la venta {sale.number} antes de facturar.'
+            )
+
+        factura_previa = sale.facturas.filter(tipo_comprobante__in=[1, 6]).first()
+        if factura_previa:
+            raise ValueError(
+                f'Venta {sale.number} ya tiene factura: {factura_previa.number or f"Borrador #{factura_previa.id}"}'
+            )
+
+        customer = sale.customer
+        if customer:
+            cliente_cuit = customer.cuit_cuil.replace('-', '')
+            cliente_razon_social = customer.business_name
+            condicion_iva = customer.tax_condition
+            cliente_domicilio = customer.billing_address or ''
+        else:
+            cliente_cuit = getattr(sale, 'customer_cuit', '') or ''
+            cliente_cuit = cliente_cuit.replace('-', '')
+            cliente_razon_social = getattr(sale, 'customer_name', '') or 'Consumidor Final'
+            condicion_iva = 'CF'
+            cliente_domicilio = ''
+
+        # REGLA: N1 + N2 (Ley 27.618) — derivar siempre en servidor (RI y MONO -> A; otros -> B)
+        tipo_esperado = determinar_tipo_comprobante('RI', condicion_iva)
+        if tipo_comprobante is not None and int(tipo_comprobante) != tipo_esperado:
+            raise ValueError(
+                f'Tipo de comprobante {tipo_comprobante} no corresponde para receptor '
+                f'{condicion_iva}. Corresponde tipo {tipo_esperado}.'
+            )
+        tipo_comprobante = tipo_esperado
+
+        doc_tipo, doc_nro = mapear_tipo_documento(condicion_iva, cliente_cuit)
+
+        try:
+            config = ConfiguracionARCA.objects.get(activo=True)
+        except ConfiguracionARCA.DoesNotExist:
+            raise ValueError(
+                'No hay configuración ARCA activa. '
+                'Crear en Admin: /admin/afip/configuracionarca/add/'
+            )
+        except ConfiguracionARCA.MultipleObjectsReturned:
+            config = ConfiguracionARCA.objects.filter(activo=True).first()
+
+        punto_venta = config.punto_venta
+
+        if cliente_cuit == str(config.empresa_cuit):
+            raise ValueError(
+                f'No se puede emitir una factura donde el receptor ({cliente_cuit}) '
+                f'es el mismo que el emisor ({config.empresa_cuit}). '
+                f'Cambiá el cliente de la venta.'
+            )
+
+        items = sale.items.all().order_by('line_order')
+        if not items.exists():
+            raise ValueError(f'Venta {sale.number} no tiene items')
+
+        overrides_dict = {}
+        if item_overrides:
+            for ov in item_overrides:
+                if isinstance(ov, dict) and ov.get('sale_item_id') and ov.get('producto_nombre'):
+                    overrides_dict[ov['sale_item_id']] = str(ov['producto_nombre']).strip()
+
+        lineas = []
+        total_neto = Decimal('0')
+        total_iva = Decimal('0')
+        total_descuento = Decimal('0')
+
+        for idx, item in enumerate(items, start=1):
+            subtotal_con_desc = item.subtotal_with_discount
+            iva_monto = item.tax_amount
+            alicuota = item.tax_percentage
+
+            original_nombre = getattr(item, 'display_name', None) or (item.product.name if hasattr(item.product, 'name') else str(item.product))
+            nombre_final = overrides_dict.get(item.id) or original_nombre
+
+            lineas.append({
+                'numero_linea': idx,
+                'producto_nombre': nombre_final,
+                'producto_codigo': getattr(item.product, 'code', getattr(item.product, 'sku', '')),
+                'cantidad': item.quantity,
+                'precio_unitario': item.unit_price,
+                'descuento': item.discount_amount,
+                'subtotal': subtotal_con_desc,
+                'alicuota_iva': alicuota,
+                'monto_iva': iva_monto,
+                'total': item.total,
+            })
+
+            total_neto += subtotal_con_desc
+            total_iva += iva_monto
+            total_descuento += item.discount_amount
+
+        monto_total = total_neto + total_iva
+
+        # Borrador sin número secuencial (se asigna únicamente al enviar/autorizar en ARCA)
         invoice = Invoice.objects.create(
             sale=sale,
             customer=customer,
             emitida_por=user,
             tipo_comprobante=tipo_comprobante,
             punto_venta=punto_venta,
-            numero_secuencial=numero_secuencial,
-            number=f'{punto_venta:04d}-{numero_secuencial:08d}',
+            numero_secuencial=None,
+            number='',
             cliente_cuit=cliente_cuit,
             cliente_razon_social=cliente_razon_social,
             cliente_condicion_iva=condicion_iva,
@@ -214,7 +204,6 @@ def facturar_venta(sale, user, tipo_comprobante=None, async_emission=True, item_
             fecha_emision=date.today(),
         )
 
-        # 3. Crear InvoiceItems
         for linea in lineas:
             InvoiceItem.objects.create(
                 invoice=invoice,
@@ -230,21 +219,12 @@ def facturar_venta(sale, user, tipo_comprobante=None, async_emission=True, item_
                 numero_linea=linea['numero_linea'],
             )
 
-        # Determinar número provisional para evitar IntegrityError en Comprobante
-        ultimo_num_arca = Comprobante.objects.filter(
-            empresa_cuit=config,
-            tipo_compr=tipo_comprobante,
-            punto_venta=punto_venta
-        ).aggregate(Max('numero'))['numero__max'] or 0
-        numero_borrador_arca = ultimo_num_arca + 1
-
-        # 4. Crear Comprobante ARCA
         comprobante = Comprobante.objects.create(
             empresa_cuit=config,
             sale=sale,
             tipo_compr=tipo_comprobante,
             punto_venta=punto_venta,
-            numero=numero_borrador_arca,  # Placeholder dinámico (Max+1)
+            numero=None,
             fecha_compr=date.today(),
             condicion_iva_receptor=MAPA_CONDICION_IVA_AFIP.get(condicion_iva, 5),
             doc_cliente_tipo=doc_tipo,
@@ -257,7 +237,6 @@ def facturar_venta(sale, user, tipo_comprobante=None, async_emission=True, item_
             usuario_creacion=user.get_full_name() or user.username,
         )
 
-        # 5. Crear ComprobRenglones
         for linea in lineas:
             ComprobRenglon.objects.create(
                 comprobante=comprobante,
@@ -269,14 +248,12 @@ def facturar_venta(sale, user, tipo_comprobante=None, async_emission=True, item_
                 alicuota_iva=linea['alicuota_iva'],
             )
 
-        # 6. Vincular Invoice ↔ Comprobante
         invoice.comprobante_arca = comprobante
         invoice.save(update_fields=['comprobante_arca'])
 
-        # 7. Actualizar estado fiscal de la venta
         Sale.objects.filter(pk=sale.pk).update(fiscal_status='pending')
 
-    # ── Enviar a ARCA ─────────────────────────────────────────
+    # ── Enviar a ARCA (fuera de transaction.atomic) ───────────
     if async_emission:
         try:
             from afip.tasks import emitir_comprobante_async
@@ -290,9 +267,7 @@ def facturar_venta(sale, user, tipo_comprobante=None, async_emission=True, item_
             )
         except Exception as exc:
             logger.error(f'[BILLS] Error encolando tarea Celery: {exc}')
-            # No fallar — el comprobante queda en BORRADOR y se puede reintentar
     else:
-        # Emisión sincrónica
         try:
             from afip.services.facturacion_service import FacturacionService
             service = FacturacionService(config.empresa_cuit)
@@ -301,20 +276,38 @@ def facturar_venta(sale, user, tipo_comprobante=None, async_emission=True, item_
             if resultado.get('success'):
                 _actualizar_post_autorizacion(invoice, comprobante, resultado)
             else:
-                logger.warning(
-                    f'[BILLS] ARCA rechazó comprobante {comprobante.id}: '
-                    f'{resultado.get("error")}'
-                )
-                invoice.estado_fiscal = 'rechazada'
-                invoice.observaciones_afip = resultado.get('error', 'Rechazado por ARCA')
-                invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
-                comprobante.estado = 'RECHAZADO'
-                comprobante.save(update_fields=['estado'])
-                
+                comprobante.refresh_from_db()
+                if comprobante.estado == 'PENDIENTE':
+                    logger.warning(
+                        f'[BILLS] Comprobante {comprobante.id} quedó PENDIENTE (incierto): '
+                        f'{resultado.get("error")}'
+                    )
+                    invoice.estado_fiscal = 'pendiente'
+                    invoice.observaciones_afip = resultado.get(
+                        'error',
+                        'Emisión incierta en ARCA — pendiente de verificación.',
+                    )
+                    invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
+                else:
+                    logger.warning(
+                        f'[BILLS] ARCA rechazó comprobante {comprobante.id}: '
+                        f'{resultado.get("error")}'
+                    )
+                    invoice.estado_fiscal = 'rechazada'
+                    invoice.observaciones_afip = resultado.get('error', 'Rechazado por ARCA')
+                    invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
+                    Sale.objects.filter(pk=sale.pk).update(fiscal_status='rejected')
+
         except Exception as exc:
             logger.error(f'[BILLS] Error emitiendo sync: {exc}')
-            invoice.estado_fiscal = 'rechazada'
-            invoice.save(update_fields=['estado_fiscal'])
+            comprobante.refresh_from_db()
+            if comprobante.estado == 'PENDIENTE':
+                invoice.estado_fiscal = 'pendiente'
+                invoice.observaciones_afip = 'Error interno tras envío — verificar en ARCA antes de reintentar.'
+                invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
+            else:
+                invoice.estado_fiscal = 'rechazada'
+                invoice.save(update_fields=['estado_fiscal'])
 
     return {
         'success': True,
@@ -372,17 +365,18 @@ def _actualizar_post_autorizacion(invoice, comprobante, resultado_arca):
 
 def reintentar_factura(invoice_id):
     """
-    Reintenta la emisión en ARCA de una factura que quedó borrador/rechazada.
+    Reintenta la emisión en ARCA de una factura borrador/rechazada o concilia
+    una que quedó PENDIENTE (vía FECompConsultar dentro de FacturacionService).
     """
     from afip.services.facturacion_service import FacturacionService
     from bills.models import Invoice
-    
+
     invoice = Invoice.objects.select_related('comprobante_arca').get(id=invoice_id)
     comprobante = invoice.comprobante_arca
-    
+
     if not comprobante:
         return {'success': False, 'error': 'La factura no tiene un comprobante ARCA asociado.'}
-        
+
     if invoice.estado_fiscal == 'autorizada':
         return {'success': False, 'error': 'La factura ya se encuentra autorizada.'}
 
@@ -393,37 +387,47 @@ def reintentar_factura(invoice_id):
         if resultado.get('success'):
             _actualizar_post_autorizacion(invoice, comprobante, resultado)
             return {'success': True, 'message': 'Factura emitida y autorizada correctamente con ARCA.'}
-        else:
-            logger.warning(f"[BILLS] Reintento fallido para factura {invoice.id}: {resultado.get('error')}")
-            invoice.estado_fiscal = 'rechazada'
-            invoice.save(update_fields=['estado_fiscal'])
-            comprobante.estado = 'RECHAZADO'
-            comprobante.save(update_fields=['estado'])
-            return {'success': False, 'error': resultado.get('error')}
+
+        comprobante.refresh_from_db()
+        if comprobante.estado == 'PENDIENTE':
+            logger.warning(
+                f"[BILLS] Factura {invoice.id} permanece PENDIENTE (incierto): {resultado.get('error')}"
+            )
+            invoice.estado_fiscal = 'pendiente'
+            invoice.observaciones_afip = resultado.get(
+                'error',
+                'Respuesta incierta de ARCA — pendiente de verificación.',
+            )
+            invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
+            return {'success': False, 'error': invoice.observaciones_afip}
+
+        logger.warning(f"[BILLS] Reintento fallido para factura {invoice.id}: {resultado.get('error')}")
+        invoice.estado_fiscal = 'rechazada'
+        invoice.observaciones_afip = resultado.get('error', 'Rechazado por ARCA')
+        invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
+        return {'success': False, 'error': resultado.get('error')}
     except Exception as exc:
         logger.exception(f"[BILLS] Excepción reintentando factura {invoice.id}: {exc}")
         return {'success': False, 'error': str(exc)}
 
-@transaction.atomic
+
 def anular_factura_y_venta(invoice_id, user):
     """
-    Anula una factura. 
-    1. Si está autorizada en AFIP, emite automáticamente una Nota de Crédito.
-    2. Cancela la Venta asociada (retorna stock e impacta CC del cliente).
-    3. Marca la factura original como anulada.
+    Anula una factura.
+
+    # POR QUÉ: Sin @transaction.atomic envolvente porque la emisión de la Nota
+    # de Crédito contra ARCA es una llamada SOAP que no puede ejecutarse dentro
+    # de una transacción abierta (ver FacturacionService.emitir_comprobante).
+
+    1. Si está autorizada en AFIP, crea borrador NC sin número en TX 1 y emite fuera de TX.
+    2. En TX 2 crea el Invoice NC, marca la factura original como anulada,
+       cancela la Venta asociada y libera alocaciones de pago.
     """
-    from django.db import transaction
     from afip.models import Comprobante, ComprobRenglon
     from afip.services.facturacion_service import FacturacionService
     from sales.services import cancel_sale
     from bills.models import Invoice
 
-    invoice = Invoice.objects.select_for_update().select_related('comprobante_arca', 'sale').get(id=invoice_id)
-    
-    if invoice.estado_fiscal == 'anulada':
-        return {'success': False, 'error': 'La factura ya está anulada.'}
-
-    # Mapa Factura -> Nota Crédito
     MAPA_NC = {
         1: 3,    # Factura A -> NC A
         6: 8,    # Factura B -> NC B
@@ -431,30 +435,32 @@ def anular_factura_y_venta(invoice_id, user):
         82: 86,  # Tique Factura B -> NC Tique B
         83: 87,  # Tique C a Consumidor Final -> NC Tique C
     }
-    nc_tipo = MAPA_NC.get(invoice.tipo_comprobante)
-    
-    if invoice.estado_fiscal == 'autorizada':
-        if not nc_tipo:
-            return {'success': False, 'error': f'Tipo de comprobante {invoice.tipo_comprobante} no soportado para Nota de Crédito.'}
-            
-        orig_comp = invoice.comprobante_arca
-        
-        with transaction.atomic():
-            # Determinar número provisional para evitar IntegrityError en Comprobante
-            ultimo_num_arca = Comprobante.objects.filter(
-                empresa_cuit=orig_comp.empresa_cuit,
-                tipo_compr=nc_tipo,
-                punto_venta=orig_comp.punto_venta
-            ).aggregate(Max('numero'))['numero__max'] or 0
-            numero_borrador_arca = ultimo_num_arca + 1
 
-            # 1. Crear el Comprobante de NC (placeholder dinámico Max+1, FacturacionService asignará el definitivo)
+    nc_comp = None
+    nc_tipo = None
+    nc_invoice = None
+
+    # TX 1: Validar y crear borrador de Comprobante NC (numero=None)
+    with transaction.atomic():
+        invoice = Invoice.objects.select_for_update().select_related('comprobante_arca', 'sale').get(id=invoice_id)
+
+        if invoice.estado_fiscal == 'anulada':
+            return {'success': False, 'error': 'La factura ya está anulada.'}
+
+        nc_tipo = MAPA_NC.get(invoice.tipo_comprobante)
+
+        if invoice.estado_fiscal == 'autorizada':
+            if not nc_tipo:
+                return {'success': False, 'error': f'Tipo de comprobante {invoice.tipo_comprobante} no soportado para Nota de Crédito.'}
+
+            orig_comp = invoice.comprobante_arca
+
             nc_comp = Comprobante.objects.create(
                 empresa_cuit=orig_comp.empresa_cuit,
                 sale=orig_comp.sale,
                 tipo_compr=nc_tipo,
                 punto_venta=orig_comp.punto_venta,
-                numero=numero_borrador_arca,
+                numero=None,
                 fecha_compr=date.today(),
                 condicion_iva_receptor=orig_comp.condicion_iva_receptor,
                 doc_cliente_tipo=orig_comp.doc_cliente_tipo,
@@ -465,13 +471,11 @@ def anular_factura_y_venta(invoice_id, user):
                 monto_total=orig_comp.monto_total,
                 estado='BORRADOR',
                 usuario_creacion=user.get_full_name() or user.username,
-                # Link CbtesAsoc
                 cbte_asoc_tipo=orig_comp.tipo_compr,
                 cbte_asoc_pto_vta=orig_comp.punto_venta,
-                cbte_asoc_numero=orig_comp.numero
+                cbte_asoc_numero=orig_comp.numero,
             )
-            
-            # 2. Copiar renglones
+
             for renglon in orig_comp.renglones.all():
                 ComprobRenglon.objects.create(
                     comprobante=nc_comp,
@@ -480,20 +484,25 @@ def anular_factura_y_venta(invoice_id, user):
                     cantidad=renglon.cantidad,
                     precio_unitario=renglon.precio_unitario,
                     subtotal=renglon.subtotal,
-                    alicuota_iva=renglon.alicuota_iva
+                    alicuota_iva=renglon.alicuota_iva,
                 )
-                
-            # 3. Emitir a AFIP
-            service = FacturacionService(nc_comp.empresa_cuit_id)
-            resultado = service.emitir_comprobante(nc_comp.id)
-            
-            if not resultado.get('success'):
-                logger.error(f"[BILLS] Error emitiendo NC para org_id {invoice.id}: {resultado.get('error')}")
-                # Rollback automático al fallar
-                raise Exception(f"ARCA rechazó la Nota de Crédito: {resultado.get('error')}")
-                
-            # Si AFIP aceptó, creamos el Invoice de la NC
-            nc_comp.refresh_from_db()
+
+    # Emisión en ARCA fuera de toda transacción BD
+    if nc_comp is not None:
+        service = FacturacionService(nc_comp.empresa_cuit_id)
+        resultado = service.emitir_comprobante(nc_comp.id)
+
+        if not resultado.get('success'):
+            logger.error(f"[BILLS] Error emitiendo NC para org_id {invoice_id}: {resultado.get('error')}")
+            raise Exception(f"ARCA rechazó la Nota de Crédito: {resultado.get('error')}")
+
+        nc_comp.refresh_from_db()
+
+    # TX 2: Persistir Invoice NC, anular original, cancelar venta y liberar alocaciones
+    with transaction.atomic():
+        invoice = Invoice.objects.select_for_update().select_related('comprobante_arca', 'sale').get(id=invoice_id)
+
+        if nc_comp is not None:
             nc_invoice = Invoice.objects.create(
                 sale=invoice.sale,
                 comprobante_arca=nc_comp,
@@ -507,7 +516,7 @@ def anular_factura_y_venta(invoice_id, user):
                 cliente_razon_social=invoice.cliente_razon_social,
                 cliente_condicion_iva=invoice.cliente_condicion_iva,
                 cliente_domicilio=invoice.cliente_domicilio,
-                subtotal=-invoice.subtotal,       # Reflejar negativo localmente
+                subtotal=-invoice.subtotal,
                 descuento_total=-invoice.descuento_total,
                 neto_gravado=-invoice.neto_gravado,
                 monto_iva=-invoice.monto_iva,
@@ -515,33 +524,28 @@ def anular_factura_y_venta(invoice_id, user):
                 estado_fiscal='autorizada',
                 fecha_emision=date.today(),
                 cae=nc_comp.cae,
-                cae_vencimiento=nc_comp.fecha_vto_cae
+                cae_vencimiento=nc_comp.fecha_vto_cae,
             )
 
-    # Paso final: Actualizar originales y Venta
-    with transaction.atomic():
         invoice.estado_fiscal = 'anulada'
         invoice.save(update_fields=['estado_fiscal'])
-        
+
         if invoice.sale and invoice.sale.status not in ['cancelled']:
             try:
-                # Retorna stock automáticamente
                 cancel_sale(invoice.sale, user, reason=f"Factura {invoice.number} anulada fiscalmente.")
             except Exception as e:
                 logger.error(f"Error cancelando venta {invoice.sale.number}: {e}")
-        
-        # HOOK: Liberar alocaciones de pago vinculadas a esta factura
+
         try:
             from payments.services import PaymentService
-            nc_invoice_ref = nc_invoice if 'nc_invoice' in locals() else None
             PaymentService.handle_credit_note_impact(
                 original_invoice=invoice,
-                credit_note_invoice=nc_invoice_ref,
-                user=user
+                credit_note_invoice=nc_invoice,
+                user=user,
             )
         except Exception as e:
             logger.error(f"Error liberando alocaciones de pago para factura {invoice.number}: {e}")
-                
+
     return {'success': True, 'message': 'Factura y Venta anuladas correctamente (Nota de Crédito emitida si correspondía).'}
 
 def get_next_ticket_number(punto_venta: int, tipo_comprobante: int) -> int:
@@ -752,14 +756,19 @@ def crear_factura_directa(data: dict, user, emitir_arca: bool = True, async_emis
         condicion_iva = data.get('customer_tax_condition') or 'CF'
         cliente_domicilio = (data.get('customer_address') or '').strip()
 
-    # 3. Determinar tipo de comprobante
-    tipo_comprobante = data.get('tipo_comprobante')
-    if tipo_comprobante is None:
-        tipo_comprobante = determinar_tipo_comprobante('RI', condicion_iva)
+    # 3. Determinar y validar tipo de comprobante en servidor (N1 + N2 Ley 27.618)
+    tipo_esperado = determinar_tipo_comprobante('RI', condicion_iva)
+    tipo_solicitado = data.get('tipo_comprobante')
+    if tipo_solicitado is not None and int(tipo_solicitado) != tipo_esperado:
+        raise ValueError(
+            f'Tipo de comprobante {tipo_solicitado} no corresponde para receptor '
+            f'{condicion_iva}. Corresponde tipo {tipo_esperado}.'
+        )
+    tipo_comprobante = tipo_esperado
 
     doc_tipo, doc_nro = mapear_tipo_documento(condicion_iva, cliente_cuit)
 
-    # 4. Configuración ARCA
+    # 4. Configuración ARCA (autoridad exclusiva sobre punto_venta)
     try:
         config = ConfiguracionARCA.objects.get(activo=True)
     except ConfiguracionARCA.DoesNotExist:
@@ -770,7 +779,13 @@ def crear_factura_directa(data: dict, user, emitir_arca: bool = True, async_emis
     except ConfiguracionARCA.MultipleObjectsReturned:
         config = ConfiguracionARCA.objects.filter(activo=True).first()
 
-    punto_venta = data.get('punto_venta') or config.punto_venta
+    pv_solicitado = data.get('punto_venta')
+    if pv_solicitado is not None and int(pv_solicitado) != config.punto_venta:
+        raise ValueError(
+            f'Punto de venta {pv_solicitado} no habilitado. '
+            f'Punto de venta activo: {config.punto_venta}.'
+        )
+    punto_venta = config.punto_venta
 
     if cliente_cuit == str(config.empresa_cuit):
         raise ValueError(
@@ -900,21 +915,15 @@ def crear_factura_directa(data: dict, user, emitir_arca: bool = True, async_emis
         # C) Deducir stock real en depósito
         InventoryService().decrease_stock_from_sale(sale)
 
-        # D) Crear Invoice
-        last_invoice = Invoice.objects.filter(
-            tipo_comprobante=tipo_comprobante,
-            punto_venta=punto_venta
-        ).aggregate(Max('numero_secuencial'))
-        numero_secuencial = (last_invoice['numero_secuencial__max'] or 0) + 1
-
+        # D) Crear Invoice borrador sin número secuencial
         invoice = Invoice.objects.create(
             sale=sale,
             customer=customer,
             emitida_por=user,
             tipo_comprobante=tipo_comprobante,
             punto_venta=punto_venta,
-            numero_secuencial=numero_secuencial,
-            number=f'{punto_venta:04d}-{numero_secuencial:08d}',
+            numero_secuencial=None,
+            number='',
             cliente_cuit=cliente_cuit,
             cliente_razon_social=cliente_razon_social,
             cliente_condicion_iva=condicion_iva,
@@ -946,20 +955,13 @@ def crear_factura_directa(data: dict, user, emitir_arca: bool = True, async_emis
                 numero_linea=linea['numero_linea']
             )
 
-        # F) Crear Comprobante ARCA
-        ultimo_num_arca = Comprobante.objects.filter(
-            empresa_cuit=config,
-            tipo_compr=tipo_comprobante,
-            punto_venta=punto_venta
-        ).aggregate(Max('numero'))['numero__max'] or 0
-        numero_borrador_arca = ultimo_num_arca + 1
-
+        # F) Crear Comprobante ARCA borrador sin número
         comprobante = Comprobante.objects.create(
             empresa_cuit=config,
             sale=sale,
             tipo_compr=tipo_comprobante,
             punto_venta=punto_venta,
-            numero=numero_borrador_arca,
+            numero=None,
             fecha_compr=date.today(),
             condicion_iva_receptor=MAPA_CONDICION_IVA_AFIP.get(condicion_iva, 5),
             doc_cliente_tipo=doc_tipo,
@@ -992,6 +994,7 @@ def crear_factura_directa(data: dict, user, emitir_arca: bool = True, async_emis
             alloc_dict = {'sale_id': sale.id, 'amount': monto_total}
             if invoice.estado_fiscal == 'autorizada':
                 alloc_dict['invoice_id'] = invoice.id
+            inv_label = invoice.number or f'Borrador #{invoice.id}'
             PaymentService.create_payment_with_allocations(
                 amount=monto_total,
                 user=user,
@@ -1000,7 +1003,7 @@ def crear_factura_directa(data: dict, user, emitir_arca: bool = True, async_emis
                 method=payment_method,
                 reference=data.get('payment_reference', ''),
                 date=date.today(),
-                notes=f"Cobro inmediato por Factura Directa {invoice.number}"
+                notes=f"Cobro inmediato por Factura Directa {inv_label}"
             )
 
     # 8. Emisión en ARCA
@@ -1022,23 +1025,32 @@ def crear_factura_directa(data: dict, user, emitir_arca: bool = True, async_emis
                 if resultado.get('success'):
                     _actualizar_post_autorizacion(invoice, comprobante, resultado)
                 else:
-                    invoice.estado_fiscal = 'rechazada'
-                    invoice.observaciones_afip = resultado.get('error', 'Rechazado por ARCA')
-                    invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
-                    comprobante.estado = 'RECHAZADO'
-                    comprobante.save(update_fields=['estado'])
+                    comprobante.refresh_from_db()
+                    if comprobante.estado == 'PENDIENTE':
+                        invoice.estado_fiscal = 'pendiente'
+                        invoice.observaciones_afip = resultado.get(
+                            'error',
+                            'Emisión incierta en ARCA — pendiente de verificación.',
+                        )
+                        invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
+                    else:
+                        invoice.estado_fiscal = 'rechazada'
+                        invoice.observaciones_afip = resultado.get('error', 'Rechazado por ARCA')
+                        invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
             except Exception as exc:
                 logger.error(f'[BILLS] Error emitiendo sync factura directa: {exc}')
-                invoice.estado_fiscal = 'rechazada'
+                comprobante.refresh_from_db()
+                invoice.estado_fiscal = 'pendiente' if comprobante.estado == 'PENDIENTE' else 'rechazada'
                 invoice.save(update_fields=['estado_fiscal'])
 
+    inv_label = invoice.number or f'Borrador #{invoice.id}'
     return {
         'success': True,
         'invoice_id': invoice.id,
         'sale_id': sale.id,
         'comprobante_id': comprobante.id,
         'number': invoice.number,
-        'message': f'Factura directa {invoice.number} creada correctamente.',
+        'message': f'Factura directa {inv_label} creada correctamente.',
     }
 
 
@@ -1078,26 +1090,15 @@ def emitir_nota_credito_standalone(data: dict, user, emitir_arca: bool = True, a
     if not items_raw or len(items_raw) == 0:
         raise ValueError("Debe incluir al menos un renglón descriptivo.")
 
-    # 1. Determinar tipo de NC según condición IVA del cliente
+    # 1. Determinar tipo de NC y validar comprobante asociado (N2 Ley 27.618)
     condicion_iva = customer.tax_condition
-    if condicion_iva == 'RI':
-        nc_tipo = 3  # Nota de Crédito A
-    else:
-        nc_tipo = 8  # Nota de Crédito B
-
-    # 2. Validar comprobante asociado (CbtesAsoc)
     factura_ref_id = data.get('factura_referencia_id')
     factura_ref = None
     cbte_asoc_tipo = None
     cbte_asoc_pto_vta = None
     cbte_asoc_numero = None
 
-    if nc_tipo == 3:
-        if not factura_ref_id:
-            raise ValueError(
-                "Para emitir una Nota de Crédito A a un Responsable Inscripto, "
-                "AFIP/ARCA exige indicar una factura de referencia asociada."
-            )
+    if factura_ref_id:
         try:
             factura_ref = Invoice.objects.select_related('comprobante_arca').get(id=factura_ref_id)
         except Invoice.DoesNotExist:
@@ -1107,22 +1108,27 @@ def emitir_nota_credito_standalone(data: dict, user, emitir_arca: bool = True, a
             raise ValueError(f"La factura {factura_ref.number} no pertenece al cliente {customer.business_name}.")
         if factura_ref.estado_fiscal != 'autorizada':
             raise ValueError(f"La factura de referencia {factura_ref.number} no está autorizada en AFIP.")
+        if factura_ref.tipo_comprobante not in (1, 6, 81, 82, 83):
+            raise ValueError(
+                f"El comprobante {factura_ref.number} (tipo {factura_ref.tipo_comprobante}) "
+                f"no es una factura válida para asociar a una Nota de Crédito."
+            )
 
+        # REGLA: Cuando existe factura asociada, la clase de NC deriva de esa factura
+        # (WSFEv1 rechaza asociar NC A a una Factura B histórica).
+        nc_tipo = 3 if factura_ref.tipo_comprobante in (1, 81) else 8
         cbte_asoc_tipo = factura_ref.tipo_comprobante
         cbte_asoc_pto_vta = factura_ref.punto_venta
         cbte_asoc_numero = factura_ref.numero_secuencial
-    elif factura_ref_id:
-        try:
-            factura_ref = Invoice.objects.select_related('comprobante_arca').get(id=factura_ref_id)
-            if factura_ref.customer_id != customer.id:
-                raise ValueError(f"La factura {factura_ref.number} no pertenece al cliente {customer.business_name}.")
-            cbte_asoc_tipo = factura_ref.tipo_comprobante
-            cbte_asoc_pto_vta = factura_ref.punto_venta
-            cbte_asoc_numero = factura_ref.numero_secuencial
-        except Invoice.DoesNotExist:
-            raise ValueError(f"La factura de referencia #{factura_ref_id} no existe.")
+    else:
+        if condicion_iva in ('RI', 'MONO'):
+            raise ValueError(
+                "Para emitir una Nota de Crédito A (RI o Monotributo Ley 27.618), "
+                "ARCA exige indicar una factura de referencia asociada."
+            )
+        nc_tipo = 8  # Nota de Crédito B (CF / EX / NR)
 
-    # 3. Configuración ARCA
+    # 3. Configuración ARCA (autoridad exclusiva sobre punto_venta)
     try:
         config = ConfiguracionARCA.objects.get(activo=True)
     except ConfiguracionARCA.DoesNotExist:
@@ -1130,7 +1136,13 @@ def emitir_nota_credito_standalone(data: dict, user, emitir_arca: bool = True, a
     except ConfiguracionARCA.MultipleObjectsReturned:
         config = ConfiguracionARCA.objects.filter(activo=True).first()
 
-    punto_venta = data.get('punto_venta') or config.punto_venta
+    pv_solicitado = data.get('punto_venta')
+    if pv_solicitado is not None and int(pv_solicitado) != config.punto_venta:
+        raise ValueError(
+            f'Punto de venta {pv_solicitado} no habilitado. '
+            f'Punto de venta activo: {config.punto_venta}.'
+        )
+    punto_venta = config.punto_venta
     cliente_cuit = customer.cuit_cuil.replace('-', '') if customer.cuit_cuil else ''
     cliente_razon_social = customer.business_name
     cliente_domicilio = customer.billing_address or ''
@@ -1179,21 +1191,15 @@ def emitir_nota_credito_standalone(data: dict, user, emitir_arca: bool = True, a
 
     # 5. Transacción atómica
     with transaction.atomic():
-        # A) Invoice de NC
-        last_invoice = Invoice.objects.filter(
-            tipo_comprobante=nc_tipo,
-            punto_venta=punto_venta
-        ).aggregate(Max('numero_secuencial'))
-        numero_secuencial = (last_invoice['numero_secuencial__max'] or 0) + 1
-
+        # A) Invoice de NC en borrador sin número secuencial
         invoice = Invoice.objects.create(
             sale=None,
             customer=customer,
             emitida_por=user,
             tipo_comprobante=nc_tipo,
             punto_venta=punto_venta,
-            numero_secuencial=numero_secuencial,
-            number=f'{punto_venta:04d}-{numero_secuencial:08d}',
+            numero_secuencial=None,
+            number='',
             cliente_cuit=cliente_cuit,
             cliente_razon_social=cliente_razon_social,
             cliente_condicion_iva=condicion_iva,
@@ -1225,20 +1231,13 @@ def emitir_nota_credito_standalone(data: dict, user, emitir_arca: bool = True, a
                 numero_linea=linea['numero_linea']
             )
 
-        # C) Comprobante ARCA
-        ultimo_num_arca = Comprobante.objects.filter(
-            empresa_cuit=config,
-            tipo_compr=nc_tipo,
-            punto_venta=punto_venta
-        ).aggregate(Max('numero'))['numero__max'] or 0
-        numero_borrador_arca = ultimo_num_arca + 1
-
+        # C) Comprobante ARCA borrador sin número
         comprobante = Comprobante.objects.create(
             empresa_cuit=config,
             sale=None,
             tipo_compr=nc_tipo,
             punto_venta=punto_venta,
-            numero=numero_borrador_arca,
+            numero=None,
             fecha_compr=date.today(),
             condicion_iva_receptor=MAPA_CONDICION_IVA_AFIP.get(condicion_iva, 5),
             doc_cliente_tipo=doc_tipo,
@@ -1295,22 +1294,31 @@ def emitir_nota_credito_standalone(data: dict, user, emitir_arca: bool = True, a
                 if resultado.get('success'):
                     _actualizar_post_autorizacion(invoice, comprobante, resultado)
                 else:
-                    invoice.estado_fiscal = 'rechazada'
-                    invoice.observaciones_afip = resultado.get('error', 'Rechazado por ARCA')
-                    invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
-                    comprobante.estado = 'RECHAZADO'
-                    comprobante.save(update_fields=['estado'])
+                    comprobante.refresh_from_db()
+                    if comprobante.estado == 'PENDIENTE':
+                        invoice.estado_fiscal = 'pendiente'
+                        invoice.observaciones_afip = resultado.get(
+                            'error',
+                            'Emisión incierta en ARCA — pendiente de verificación.',
+                        )
+                        invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
+                    else:
+                        invoice.estado_fiscal = 'rechazada'
+                        invoice.observaciones_afip = resultado.get('error', 'Rechazado por ARCA')
+                        invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
             except Exception as exc:
                 logger.error(f'[BILLS] Error emitiendo sync NC standalone: {exc}')
-                invoice.estado_fiscal = 'rechazada'
+                comprobante.refresh_from_db()
+                invoice.estado_fiscal = 'pendiente' if comprobante.estado == 'PENDIENTE' else 'rechazada'
                 invoice.save(update_fields=['estado_fiscal'])
 
+    inv_label = invoice.number or f'Borrador #{invoice.id}'
     return {
         'success': True,
         'invoice_id': invoice.id,
         'comprobante_id': comprobante.id,
         'number': invoice.number,
-        'message': f'Nota de Crédito {invoice.number} creada correctamente.',
+        'message': f'Nota de Crédito {inv_label} creada correctamente.',
     }
 
 

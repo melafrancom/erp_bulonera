@@ -1,16 +1,16 @@
 {% extends 'base/base.html' %}
 {% load static %}
 
-{% block title %}Factura {{ invoice.number }} | ERP Bulonera Alvear{% endblock %}
+{% block title %}Factura {{ invoice.number|default:"Borrador (sin N°)" }} | ERP Bulonera Alvear{% endblock %}
 
 {% block breadcrumb_items %}
   <i data-lucide="chevron-right" class="w-4 h-4 text-gray-400 dark:text-slate-500"></i>
   <a href="{% url 'bills_web:invoice_list' %}" class="text-gray-500 dark:text-slate-400 font-bold hover:text-gray-900 dark:hover:text-slate-100 transition-colors tracking-tight">Facturas</a>
   <i data-lucide="chevron-right" class="w-4 h-4 text-gray-400 dark:text-slate-500"></i>
-  <span class="text-gray-900 dark:text-slate-100 font-black tracking-tight">{{ invoice.number }}</span>
+  <span class="text-gray-900 dark:text-slate-100 font-black tracking-tight">{{ invoice.number|default:"Borrador (sin N°)" }}</span>
 {% endblock %}
 
-{% block mobile_title %}Factura {{ invoice.number }}{% endblock %}
+{% block mobile_title %}Factura {{ invoice.number|default:"Borrador (sin N°)" }}{% endblock %}
 
 {% block content %}
 <div class="w-full max-w-full px-2 sm:px-4 md:px-6 pb-24">
@@ -20,7 +20,7 @@
     <div>
       <div class="flex items-center flex-wrap gap-4 mb-2">
           <h1 class="text-3xl md:text-4xl font-black text-gray-900 dark:text-slate-100 tracking-tight flex items-center transition-colors">
-              {{ invoice.get_tipo_comprobante_display }} {{ invoice.number }}
+              {{ invoice.get_tipo_comprobante_display }} {{ invoice.number|default:"Borrador (sin N°)" }}
           </h1>
           {% if invoice.discrimina_iva %}
               <span class="inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-black bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 uppercase tracking-widest ring-1 ring-blue-500/30 shadow-sm">
@@ -177,6 +177,13 @@
             <span class="text-gray-400 font-bold uppercase tracking-widest text-[11px]">IVA Total</span>
             <span class="text-gray-200 font-black tabular-nums">${{ invoice.monto_iva|floatformat:2 }}</span>
           </div>
+          {% if invoice.cliente_condicion_iva == 'MONO' %}
+          <div class="p-3 bg-amber-500/10 rounded-xl border border-amber-400/30">
+            <p class="text-[10px] text-amber-200 italic leading-relaxed">
+              El crédito fiscal discriminado en el presente comprobante, sólo podrá ser computado a efectos del Régimen de Sostenimiento e Inclusión Fiscal para Pequeños Contribuyentes de la Ley Nº 27.618.
+            </p>
+          </div>
+          {% endif %}
           {% else %}
           <div class="flex justify-between items-center text-sm">
             <span class="text-gray-400 font-bold uppercase tracking-widest text-[11px]">Subtotal (c/IVA)</span>

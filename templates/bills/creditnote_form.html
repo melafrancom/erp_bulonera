@@ -282,7 +282,8 @@ function creditNoteForm() {
       const opt = select.options[select.selectedIndex];
       if (opt) {
         this.customerTaxCondition = opt.getAttribute('data-cond') || 'CF';
-        this.isResponsableInscripto = (this.customerTaxCondition === 'RI');
+        // Ley 27.618 / RG 5003: RI y Monotributista requieren Nota de Crédito A con CbtesAsoc
+        this.isResponsableInscripto = ['RI', 'MONO'].includes(this.customerTaxCondition);
       }
 
       // Fetch past invoices for reference
@@ -364,7 +365,7 @@ function creditNoteForm() {
       }
 
       if (this.isResponsableInscripto && !this.facturaReferenciaId) {
-        this.errorMessage = 'Para clientes Responsables Inscriptos (Nota de Crédito A), AFIP exige seleccionar la Factura de Referencia asociada.';
+        this.errorMessage = 'Para clientes Responsables Inscriptos o Monotributistas (Ley 27.618 — Nota de Crédito A), ARCA exige seleccionar la Factura de Referencia asociada.';
         return;
       }
 

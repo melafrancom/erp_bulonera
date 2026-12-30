@@ -16,6 +16,10 @@ from django.contrib import messages
 from django.views.decorators.http import require_POST
 
 from core.decorators import ModulePermissionRequiredMixin, permission_required
+from bills.api.serializers import (
+    DirectInvoiceCreateSerializer,
+    CreditNoteCreateSerializer,
+)
 from bills.models import Invoice
 from bills.pdf import generate_invoice_pdf
 from bills.services import (
@@ -114,8 +118,32 @@ class InvoiceCreateView(ModulePermissionRequiredMixin, TemplateView):
                 else:
                     payload = request.POST.dict()
 
+            # Normalizar opcionales vacíos provenientes de formularios HTML/Alpine
+            if isinstance(payload, dict):
+                for key in ('customer_id', 'tipo_comprobante', 'punto_venta'):
+                    if payload.get(key) == '':
+                        payload[key] = None
+                if isinstance(payload.get('items'), list):
+                    for it in payload['items']:
+                        if isinstance(it, dict):
+                            for key in ('unit_price', 'unit_cost'):
+                                if it.get(key) == '':
+                                    it[key] = None
+
+            # REGLA: N1 — validar entrada web con el mismo serializer DRF que la API
+            serializer = DirectInvoiceCreateSerializer(data=payload)
+            if not serializer.is_valid():
+                error_detail = json.dumps(serializer.errors, ensure_ascii=False)
+                if is_ajax:
+                    return JsonResponse(
+                        {'success': False, 'error': 'Datos inválidos.', 'errors': serializer.errors},
+                        status=400,
+                    )
+                messages.error(request, f"Datos inválidos: {error_detail}")
+                return self.get(request, *args, **kwargs)
+
             res = crear_factura_directa(
-                data=payload,
+                data=serializer.validated_data,
                 user=request.user,
                 emitir_arca=True,
                 async_emission=True
@@ -180,8 +208,24 @@ class CreditNoteCreateView(ModulePermissionRequiredMixin, TemplateView):
                 else:
                     payload = request.POST.dict()
 
+            if isinstance(payload, dict):
+                for key in ('factura_referencia_id', 'punto_venta'):
+                    if payload.get(key) == '':
+                        payload[key] = None
+
+            serializer = CreditNoteCreateSerializer(data=payload)
+            if not serializer.is_valid():
+                error_detail = json.dumps(serializer.errors, ensure_ascii=False)
+                if is_ajax:
+                    return JsonResponse(
+                        {'success': False, 'error': 'Datos inválidos.', 'errors': serializer.errors},
+                        status=400,
+                    )
+                messages.error(request, f"Datos inválidos: {error_detail}")
+                return self.get(request, *args, **kwargs)
+
             res = emitir_nota_credito_standalone(
-                data=payload,
+                data=serializer.validated_data,
                 user=request.user,
                 emitir_arca=True,
                 async_emission=True

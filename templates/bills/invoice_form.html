@@ -477,7 +477,8 @@ function directInvoiceForm() {
     },
 
     autoSelectTipoComprobante() {
-      if (this.customerTaxCondition === 'RI') {
+      // Ley 27.618 / RG 5003: emisor RI emite Factura A tanto a RI como a Monotributo
+      if (['RI', 'MONO'].includes(this.customerTaxCondition)) {
         this.tipoComprobante = 1; // Factura A
       } else {
         this.tipoComprobante = 6; // Factura B

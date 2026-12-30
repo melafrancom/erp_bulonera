@@ -2,10 +2,11 @@
 """
 Utilidades fiscales para mapear datos del ERP a códigos ARCA/AFIP.
 
-Reglas de Argentina:
+Reglas de Argentina (emisor Responsable Inscripto):
   - Emisor RI + Cliente RI    → Factura A (tipo 1)
-  - Emisor RI + Cliente otro  → Factura B (tipo 6)
-  - Monotributista            → Factura C (fuera de alcance por ahora)
+  - Emisor RI + Cliente MONO  → Factura A (tipo 1, Ley 27.618 / RG 5003 con leyenda legal)
+  - Emisor RI + Cliente otro  → Factura B (tipo 6: CF, EX, NR)
+  - Monotributista emisor     → Factura C (fuera de alcance por ahora)
 """
 
 from decimal import Decimal
@@ -26,7 +27,7 @@ NOTA_CREDITO_B = 8
 # Mapeo de condiciones IVA receptoras cuando el emisor es RI
 _TIPO_POR_CONDICION_RECEPTOR = {
     'RI':   FACTURA_A,    # Responsable Inscripto → Factura A
-    'MONO': FACTURA_B,    # Monotributista → Factura B
+    'MONO': FACTURA_A,    # REGLA: Ley 27.618 / RG 5003 → Monotributista recibe Factura A con leyenda
     'CF':   FACTURA_B,    # Consumidor Final → Factura B
     'EX':   FACTURA_B,    # Exento → Factura B
     'NR':   FACTURA_B,    # No Responsable → Factura B

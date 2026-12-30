@@ -50,6 +50,13 @@ _COND_IVA = {
     'NR': 'No Responsable',
 }
 
+# REGLA: Ley 27.618 / RG 5003 — leyenda obligatoria en comprobantes Clase A a Monotributistas.
+LEYENDA_LEY_27618 = (
+    "El crédito fiscal discriminado en el presente comprobante, sólo podrá ser "
+    "computado a efectos del Régimen de Sostenimiento e Inclusión Fiscal para "
+    "Pequeños Contribuyentes de la Ley Nº 27.618."
+)
+
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -161,15 +168,22 @@ def _draw_barcode(c, invoice, x, y, w, h):
 
 def generate_invoice_pdf(invoice) -> io.BytesIO:
     """
-    Genera el PDF de una factura electrónica ARCA/AFIP.
+    Genera el PDF de una factura electrónica ARCA/AFIP (Triplicado).
 
     Args:
-        invoice: bills.models.Invoice (preferentemente con estado_fiscal='autorizada')
+        invoice: bills.models.Invoice (con numero_secuencial asignado)
 
     Returns:
         io.BytesIO con el PDF listo para enviar al navegador
-    Genera el PDF de una factura electrónica ARCA/AFIP (Triplicado).
+
+    Raises:
+        ValueError: Si el comprobante aún es borrador sin número autorizado.
     """
+    if not invoice.numero_secuencial:
+        raise ValueError(
+            "No se puede generar PDF fiscal de un comprobante sin número autorizado."
+        )
+
     buf = io.BytesIO()
     c = pdf_canvas.Canvas(buf, pagesize=A4)
     c.setTitle(f'{_TIPO.get(invoice.tipo_comprobante, "Comprobante")} {invoice.number}')
@@ -510,6 +524,13 @@ def generate_invoice_pdf(invoice) -> io.BytesIO:
             c.setFont('Helvetica-Bold', 12)
             c.drawString(MARGIN + CONTENT_W / 2 + 10 * mm, TRIB_Y + 10 * mm, "IMPORTE TOTAL:")
             c.drawRightString(MARGIN + CONTENT_W - 5 * mm, TRIB_Y + 10 * mm, _fmt(invoice.total))
+
+            # Leyenda obligatoria RG 5003 / Ley 27.618 exclusivamente para Monotributistas
+            if getattr(invoice, 'cliente_condicion_iva', '') == 'MONO':
+                ley_p = Paragraph(f"<b>Ley 27.618:</b> {LEYENDA_LEY_27618}", style_transparencia)
+                ley_w = (CONTENT_W / 2) + 4 * mm
+                ley_p.wrapOn(c, ley_w, 12 * mm)
+                ley_p.drawOn(c, MARGIN + CONTENT_W / 2 - 2 * mm, TRIB_Y + 1.5 * mm)
         else:
             # Factura B / C: Sin discriminación de IVA al consumidor final (Art. 39 Ley de IVA)
             c.setFont('Helvetica-Bold', 7.5)
