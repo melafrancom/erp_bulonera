@@ -109,6 +109,25 @@ class TestGeneradorSolicitudFECAE(TestCase):
         self.assertIn('100.00', xml)
         self.assertIn('121.00', xml)
 
+    def test_genera_xml_con_doc_tipo_99_sin_identificar_consumidor_final(self):
+        from afip.clients.wsfev1_client import GeneradorSolicitudFECAE
+
+        # Arrange
+        comp = self._make_comprobante_mock(tipo=6, doc_tipo=99, doc_nro='0')
+        comp.condicion_iva_receptor = 5
+        gen = GeneradorSolicitudFECAE(
+            punto_venta=3, tipo_compr=6, cuit_empresa='20180545574'
+        )
+        gen.agregar_comprobante(comp)
+
+        # Act
+        xml = gen.generar_xml_fe_det_req()
+
+        # Assert
+        self.assertIn('<ar:DocTipo>99</ar:DocTipo>', xml)
+        self.assertIn('<ar:DocNro>0</ar:DocNro>', xml)
+        self.assertIn('<ar:CondicionIVAReceptorId>5</ar:CondicionIVAReceptorId>', xml)
+
 
 # ============================================================================
 # Tests para WSFEv1Client._parsear_fe_cae_solicitar

@@ -221,3 +221,85 @@ class TestObtenerTicketAcceso(TestCase):
         # (el mock de firmar_xml_cms simplifica el test)
         self.assertIn('success', resultado)
         self.assertIn('token', resultado)
+
+    @patch('afip.clients.wsaa_client.WSAAClient._solicitar_ticket_nuevo')
+    def test_obtener_ticket_acceso_renews_expired_token_via_guardar_token_without_integrity_error(
+        self, mock_solicitar
+    ):
+        # Arrange
+        from datetime import timedelta
+        from django.utils import timezone
+        from afip.clients.wsaa_client import WSAAClient
+        from afip.models import WSAAToken
+
+        expired = WSAAToken.objects.create(
+            cuit='20180545574',
+            servicio='wsfe',
+            ambiente='homologacion',
+            token='OLD_T',
+            sign='OLD_S',
+            expira_en=timezone.now() - timedelta(hours=1),
+        )
+        new_expiry = timezone.now() + timedelta(hours=12)
+        mock_solicitar.return_value = {
+            'success': True,
+            'token': 'NEW_T',
+            'sign': 'NEW_S',
+            'expiration': new_expiry,
+            'error': None,
+        }
+        client = WSAAClient(
+            ambiente='homologacion',
+            cert_path='/falso.pem',
+            cuit='20180545574',
+        )
+
+        # Act
+        resultado = client.obtener_ticket_acceso('wsfe', usar_cache=True)
+
+        # Assert
+        self.assertTrue(resultado['success'])
+        self.assertFalse(resultado['from_cache'])
+        self.assertEqual(WSAAToken.objects.count(), 1)
+        expired.refresh_from_db()
+        self.assertEqual(expired.token, 'NEW_T')
+        self.assertEqual(expired.sign, 'NEW_S')
+
+    @patch('afip.clients.wsaa_client.WSAAClient._solicitar_ticket_nuevo')
+    def test_obtener_ticket_acceso_failed_renewal_preserves_expired_token(
+        self, mock_solicitar
+    ):
+        # Arrange
+        from datetime import timedelta
+        from django.utils import timezone
+        from afip.clients.wsaa_client import WSAAClient
+        from afip.models import WSAAToken
+
+        expired = WSAAToken.objects.create(
+            cuit='20180545574',
+            servicio='wsfe',
+            ambiente='homologacion',
+            token='OLD_T',
+            sign='OLD_S',
+            expira_en=timezone.now() - timedelta(hours=1),
+        )
+        mock_solicitar.return_value = {
+            'success': False,
+            'token': None,
+            'sign': None,
+            'expiration': None,
+            'error': 'Timeout WSAA',
+        }
+        client = WSAAClient(
+            ambiente='homologacion',
+            cert_path='/falso.pem',
+            cuit='20180545574',
+        )
+
+        # Act
+        resultado = client.obtener_ticket_acceso('wsfe', usar_cache=True)
+
+        # Assert
+        self.assertFalse(resultado['success'])
+        expired.refresh_from_db()
+        self.assertEqual(expired.token, 'OLD_T')

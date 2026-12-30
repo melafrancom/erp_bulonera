@@ -213,3 +213,95 @@ def test_determinar_condicion_iva_without_taxes_does_not_dump_persona_xml_in_war
     combined = '\n'.join(r.getMessage() for r in caplog.records)
     assert 'PRIVADO SA' not in combined
     assert '<personaReturn>' not in combined
+
+
+# ============================================================================
+# AF10 — Cobertura directa de afip.services.padron_service.consultar_padron_afip
+# ============================================================================
+
+@pytest.mark.django_db
+class TestConsultarPadronAfipService:
+    def test_consultar_padron_afip_rejects_invalid_cuit_without_db_or_network(self):
+        from unittest.mock import patch
+        from afip.services.padron_service import consultar_padron_afip
+
+        with patch('afip.clients.wsaa_client.WSAAClient.obtener_ticket_acceso') as mock_wsaa, \
+             patch('afip.clients.ws_padron_client.WSPadronClient.get_persona') as mock_padron:
+            for bad_cuit in ('12345', '20-12345678-A'):
+                res = consultar_padron_afip(bad_cuit)
+                assert res['success'] is False
+                assert 'CUIT inválido' in res['error']
+
+        mock_wsaa.assert_not_called()
+        mock_padron.assert_not_called()
+
+    def test_consultar_padron_afip_returns_error_when_no_active_arca_config(self):
+        from afip.services.padron_service import consultar_padron_afip
+
+        res = consultar_padron_afip('30707680098')
+
+        assert res['success'] is False
+        assert 'configuración ARCA activa' in res['error']
+
+    def test_consultar_padron_afip_orchestrates_wsaa_and_padron_client_success(self, arca_config):
+        from unittest.mock import patch
+        from afip.services.padron_service import consultar_padron_afip
+
+        expected = {
+            'success': True,
+            'cuit': '30-70768009-8',
+            'razon_social': 'EMPRESA TEST SA',
+            'condicion_iva': 'RI',
+            'condicion_iva_label': 'Responsable Inscripto',
+            'domicilio': 'Av. Test 123',
+            'tipo_persona': 'JURIDICA',
+            'actividad_principal': 'Comercio',
+            'error': None,
+        }
+        with patch('afip.clients.wsaa_client.WSAAClient.obtener_ticket_acceso') as mock_wsaa, \
+             patch('afip.clients.ws_padron_client.WSPadronClient.get_persona') as mock_padron:
+            mock_wsaa.return_value = {
+                'success': True,
+                'token': 'T',
+                'sign': 'S',
+                'from_cache': True,
+                'error': None,
+            }
+            mock_padron.return_value = expected
+
+            res = consultar_padron_afip('30-70768009-8')
+
+        mock_wsaa.assert_called_once_with(
+            servicio='ws_sr_constancia_inscripcion',
+            usar_cache=True,
+        )
+        mock_padron.assert_called_once_with(
+            token='T',
+            sign='S',
+            cuit_representada=arca_config.empresa_cuit,
+            cuit_consultar='30707680098',
+        )
+        assert res == expected
+
+    def test_consultar_padron_afip_returns_error_on_wsaa_failure_without_calling_padron(
+        self, arca_config
+    ):
+        from unittest.mock import patch
+        from afip.services.padron_service import consultar_padron_afip
+        from afip.utils.exceptions import WSAAException
+
+        with patch('afip.clients.wsaa_client.WSAAClient.obtener_ticket_acceso') as mock_wsaa, \
+             patch('afip.clients.ws_padron_client.WSPadronClient.get_persona') as mock_padron:
+            # Caso 1: respuesta success=False
+            mock_wsaa.return_value = {'success': False, 'error': 'cert inválido'}
+            res_dict = consultar_padron_afip('30707680098')
+            assert res_dict['success'] is False
+            assert 'cert inválido' in res_dict['error']
+
+            # Caso 2: excepción WSAAException
+            mock_wsaa.side_effect = WSAAException('boom')
+            res_exc = consultar_padron_afip('30707680098')
+            assert res_exc['success'] is False
+            assert 'boom' in res_exc['error']
+
+        mock_padron.assert_not_called()

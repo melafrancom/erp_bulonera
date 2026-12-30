@@ -358,3 +358,93 @@ class TestFacturacionServiceHardening:
         assert sibling.numero == 5
         assert target.estado == 'BORRADOR'
         assert target.numero is None
+
+
+@pytest.mark.django_db
+class TestCertificadoService:
+    """Tests directos de borde para afip.services.certificado_service (AF7)."""
+
+    def test_verificar_certificados_ignores_inactive_arca_configs(self):
+        from afip.models import ConfiguracionARCA
+        from afip.services.certificado_service import verificar_certificados_arca
+
+        ConfiguracionARCA.objects.create(
+            empresa_cuit='20999999998',
+            razon_social='Inactiva SA',
+            email_contacto='inactiva@example.com',
+            ambiente='homologacion',
+            punto_venta=9,
+            activo=False,
+            ruta_certificado='/no/existe.pem',
+        )
+
+        res = verificar_certificados_arca()
+
+        assert res == {'ok': [], 'por_vencer': [], 'errores': []}
+
+    def test_verificar_certificados_classifies_already_expired_cert_as_por_vencer_with_negative_days(
+        self, arca_config, tmp_path
+    ):
+        import subprocess
+        from datetime import datetime, timezone as dt_timezone
+        from afip.services.certificado_service import verificar_certificados_arca
+
+        cert_file = tmp_path / 'expired.pem'
+        cert_file.write_text('dummy-pem')
+        arca_config.ruta_certificado = str(cert_file)
+        arca_config.save(update_fields=['ruta_certificado'])
+
+        past = datetime.now(dt_timezone.utc) - timedelta(days=5)
+        months = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
+        not_after = f"{months[past.month - 1]} {past.day:2d} {past:%H:%M:%S %Y} GMT"
+
+        with patch('afip.services.certificado_service.subprocess.run') as mock_run:
+            mock_run.return_value = subprocess.CompletedProcess(
+                args=['openssl'],
+                returncode=0,
+                stdout=f"notAfter={not_after}\n",
+                stderr='',
+            )
+            res = verificar_certificados_arca(dias_alerta=30)
+
+        assert len(res['por_vencer']) == 1
+        assert res['por_vencer'][0]['dias_restantes'] < 0
+        assert res['errores'] == []
+
+    @pytest.mark.parametrize(
+        'exc',
+        [
+            __import__('subprocess').TimeoutExpired(cmd='openssl', timeout=15),
+            FileNotFoundError('openssl not found'),
+        ],
+    )
+    def test_verificar_certificados_handles_openssl_timeout_and_missing_binary(
+        self, arca_config, tmp_path, exc
+    ):
+        from afip.services.certificado_service import verificar_certificados_arca
+
+        cert_file = tmp_path / 'cert.pem'
+        cert_file.write_text('dummy-pem')
+        arca_config.ruta_certificado = str(cert_file)
+        arca_config.save(update_fields=['ruta_certificado'])
+
+        with patch('afip.services.certificado_service.subprocess.run', side_effect=exc):
+            res = verificar_certificados_arca()
+
+        assert len(res['errores']) == 1
+        assert res['ok'] == []
+        assert res['por_vencer'] == []
+
+    @pytest.mark.parametrize(
+        'bad_date',
+        [
+            'Foo  7 17:30:05 2028 GMT',
+            'May  7 17:30:05 2028 ART',
+            'invalid',
+        ],
+    )
+    def test_parsear_fecha_openssl_rejects_invalid_format_and_timezone(self, bad_date):
+        from afip.services.certificado_service import _parsear_fecha_openssl
+
+        with pytest.raises(ValueError):
+            _parsear_fecha_openssl(bad_date)

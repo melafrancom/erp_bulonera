@@ -257,3 +257,13 @@ class TestVerificarCertificadosTask:
         assert res['por_vencer'] == []
         assert res['errores'] == []
         mock_mail.assert_not_called()
+
+    def test_celery_beat_schedule_registers_daily_cert_check_on_afip_queue(self):
+        from django.conf import settings
+
+        assert 'afip-verificar-certificados' in settings.CELERY_BEAT_SCHEDULE
+        entry = settings.CELERY_BEAT_SCHEDULE['afip-verificar-certificados']
+        assert entry['task'] == 'afip.verificar_certificados_arca'
+        assert entry['schedule'].hour == {6}
+        assert entry['schedule'].minute == {0}
+        assert verificar_certificados_arca_task.queue == 'afip'
