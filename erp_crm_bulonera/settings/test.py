@@ -59,6 +59,10 @@ CACHES = {
     }
 }
 
+# POR QUÉ: LocMemCache no implementa .lock(); en tests se usa RLock por proceso
+# junto con la micro-transacción InnoDB/SQLite en FacturacionService.
+AFIP_REQUIRE_REDIS_LOCK = False
+
 # Desactivar logging de archivos durante tests
 LOGGING = {
     'version': 1,

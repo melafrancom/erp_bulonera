@@ -42,8 +42,8 @@ BACKOFF_CELERY = 60  # 1 minuto entre reintentos Celery
     default_retry_delay=BACKOFF_CELERY,
     name='afip.emitir_comprobante',
     queue='afip',                   # Cola separada para tareas AFIP
-    time_limit=120,                  # Kill si tarda más de 2 minutos
-    soft_time_limit=90,              # Señal suave a los 90 segundos
+    time_limit=270,                 # Kill si tarda más de 4m30s (> lock 240s)
+    soft_time_limit=240,            # Alineado con EMISSION_LOCK_TIMEOUT_SEG
 )
 def emitir_comprobante_async(self, comprobante_id: int, empresa_cuit: str) -> dict:
     """
@@ -109,9 +109,10 @@ def emitir_comprobante_async(self, comprobante_id: int, empresa_cuit: str) -> di
                 logger.exception(f"[Celery/afip] Error propagando estado: {prop_exc}")
         else:
             logger.error(
-                f"[Celery/afip] ❌ Comprobante {comprobante_id} rechazado: {resultado['error']}"
+                f"[Celery/afip] Comprobante {comprobante_id} no autorizado "
+                f"(outcome={resultado.get('outcome')}): {resultado['error']}"
             )
-            # ── Propagar rechazo a Invoice y Sale ──
+            # ── Propagar estado real sin sobrescribir PENDIENTE incierto como RECHAZADO ──
             try:
                 from bills.models import Invoice
                 from afip.models import Comprobante
@@ -119,17 +120,30 @@ def emitir_comprobante_async(self, comprobante_id: int, empresa_cuit: str) -> di
 
                 comprobante = Comprobante.objects.get(pk=comprobante_id)
                 invoice = Invoice.objects.filter(comprobante_arca=comprobante).first()
-                if invoice:
-                    invoice.estado_fiscal = 'rechazada'
-                    # Guardamos el error para mostrarlo en la UI
-                    if hasattr(invoice, 'observaciones_afip'):
-                        invoice.observaciones_afip = resultado.get('error', 'Rechazado por ARCA')
-                    invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'] if hasattr(invoice, 'observaciones_afip') else ['estado_fiscal'])
-                
-                if comprobante.sale_id:
-                    Sale.objects.filter(pk=comprobante.sale_id).update(fiscal_status='rejected')
+                if comprobante.estado == 'PENDIENTE':
+                    if invoice:
+                        invoice.estado_fiscal = 'pendiente'
+                        invoice.observaciones_afip = resultado.get(
+                            'error',
+                            'Respuesta incierta de ARCA — pendiente de verificación.',
+                        )
+                        invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
+                    if comprobante.sale_id:
+                        Sale.objects.filter(pk=comprobante.sale_id).update(fiscal_status='pending')
+                else:
+                    if invoice:
+                        invoice.estado_fiscal = 'rechazada'
+                        if hasattr(invoice, 'observaciones_afip'):
+                            invoice.observaciones_afip = resultado.get('error', 'Rechazado por ARCA')
+                        invoice.save(
+                            update_fields=['estado_fiscal', 'observaciones_afip']
+                            if hasattr(invoice, 'observaciones_afip')
+                            else ['estado_fiscal']
+                        )
+                    if comprobante.sale_id:
+                        Sale.objects.filter(pk=comprobante.sale_id).update(fiscal_status='rejected')
             except Exception as prop_exc:
-                logger.exception(f"[Celery/afip] Error propagando rechazo: {prop_exc}")
+                logger.exception(f"[Celery/afip] Error propagando estado no autorizado: {prop_exc}")
 
         return resultado
 
@@ -155,27 +169,35 @@ def emitir_comprobante_async(self, comprobante_id: int, empresa_cuit: str) -> di
                 f"[Celery/afip] Agotados {self.max_retries} reintentos para "
                 f"comprobante {comprobante_id}: {exc}"
             )
-            # Marcar comprobante e invoice/sale como rechazados para evitar limbo PENDIENTE
+            # Marcar RECHAZADO solo si NO tiene un número en vuelo pendiente de conciliar
             try:
                 from bills.models import Invoice
                 from afip.models import Comprobante
                 from sales.models import Sale
 
                 comprobante = Comprobante.objects.get(pk=comprobante_id)
-                comprobante.marcar_como_rechazado(
-                    error_msg=error_msg,
-                    respuesta_json={'error': error_msg}
-                )
                 invoice = Invoice.objects.filter(comprobante_arca=comprobante).first()
-                if invoice:
-                    invoice.estado_fiscal = 'rechazada'
-                    invoice.observaciones_afip = error_msg
-                    invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
-
-                if comprobante.sale_id:
-                    Sale.objects.filter(pk=comprobante.sale_id).update(fiscal_status='rejected')
+                if comprobante.estado == 'PENDIENTE' and comprobante.numero:
+                    if invoice:
+                        invoice.estado_fiscal = 'pendiente'
+                        invoice.observaciones_afip = (
+                            f"{error_msg} — requiere conciliación en ARCA antes de reintentar."
+                        )
+                        invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
+                else:
+                    comprobante.marcar_como_rechazado(
+                        error_msg=error_msg,
+                        respuesta_json={'error': error_msg},
+                        liberar_numero=True,
+                    )
+                    if invoice:
+                        invoice.estado_fiscal = 'rechazada'
+                        invoice.observaciones_afip = error_msg
+                        invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
+                    if comprobante.sale_id:
+                        Sale.objects.filter(pk=comprobante.sale_id).update(fiscal_status='rejected')
             except Exception as mark_exc:
-                logger.exception(f"[Celery/afip] Error marcando rechazo tras MaxRetriesExceeded: {mark_exc}")
+                logger.exception(f"[Celery/afip] Error marcando estado tras MaxRetriesExceeded: {mark_exc}")
 
             return {
                 'success': False,
@@ -287,51 +309,97 @@ def consultar_ultimo_numero_async(empresa_cuit: str, tipo_compr: int) -> dict:
 )
 def reconciliar_comprobantes_pendientes() -> dict:
     """
-    Detecta comprobantes atascados en estado PENDIENTE (>10 min sin actualizar)
-    y los marca como RECHAZADOS para evitar estado limbo.
+    Reconcilia comprobantes atascados en estado PENDIENTE (>10 min sin actualizar).
+
+    # REGLA: Si el comprobante tiene número asignado (>=1), jamás se marca como
+    # RECHAZADO sin consultar antes FECompConsultar en ARCA.
     """
-    from django.utils import timezone
     from datetime import timedelta
+    from django.utils import timezone
     from afip.models import Comprobante
+    from afip.services.facturacion_service import FacturacionService
+    from afip.utils.exceptions import ComprobantePendienteException
     from bills.models import Invoice
     from sales.models import Sale
 
     limite = timezone.now() - timedelta(minutes=10)
     atascados = Comprobante.objects.filter(
         estado='PENDIENTE',
-        actualizado_en__lt=limite
-    )
+        actualizado_en__lt=limite,
+    ).order_by('id')
 
     reconciliados = []
     errores = []
 
     for comprobante in atascados:
         try:
-            error_msg = "Comprobante atascado en PENDIENTE por más de 10 minutos. Marcado para revisión manual."
-            comprobante.marcar_como_rechazado(
-                error_msg=error_msg,
-                respuesta_json={'reconciliacion': 'automatica', 'timestamp': str(timezone.now())}
-            )
-            invoice = Invoice.objects.filter(comprobante_arca=comprobante).first()
-            if invoice:
-                invoice.estado_fiscal = 'rechazada'
-                if hasattr(invoice, 'observaciones_afip'):
+            # Si nunca tuvo número positivo asignado, no se envió a ARCA: liberar directo
+            if not comprobante.numero or comprobante.numero <= 0:
+                error_msg = (
+                    "Comprobante atascado en PENDIENTE sin número asignado "
+                    "(no enviado a ARCA). Liberado automáticamente."
+                )
+                comprobante.marcar_como_rechazado(
+                    error_msg=error_msg,
+                    respuesta_json={
+                        'reconciliacion': 'automatica_sin_numero',
+                        'timestamp': str(timezone.now()),
+                    },
+                    liberar_numero=True,
+                )
+                invoice = Invoice.objects.filter(comprobante_arca=comprobante).first()
+                if invoice:
+                    invoice.estado_fiscal = 'rechazada'
                     invoice.observaciones_afip = error_msg
-                invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'] if hasattr(invoice, 'observaciones_afip') else ['estado_fiscal'])
-            
-            if comprobante.sale_id:
-                Sale.objects.filter(pk=comprobante.sale_id).update(fiscal_status='rejected')
+                    invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
+                if comprobante.sale_id:
+                    Sale.objects.filter(pk=comprobante.sale_id).update(fiscal_status='rejected')
+                reconciliados.append(comprobante.numero_completo)
+                logger.warning(
+                    f"[Celery/afip] Comprobante sin número {comprobante.id} "
+                    f"marcado como RECHAZADO tras >10min en PENDIENTE"
+                )
+                continue
 
-            reconciliados.append(comprobante.numero_completo)
+            service = FacturacionService(comprobante.empresa_cuit_id)
+            res = service.conciliar_comprobante_pendiente(comprobante.id)
+            comprobante.refresh_from_db()
+            invoice = Invoice.objects.filter(comprobante_arca=comprobante).first()
+
+            if res.get('outcome') == 'AUTHORIZED':
+                if invoice:
+                    invoice.estado_fiscal = 'autorizada'
+                    invoice.cae = comprobante.cae
+                    invoice.cae_vencimiento = comprobante.fecha_vto_cae
+                    invoice.numero_secuencial = comprobante.numero
+                    invoice.number = comprobante.numero_completo
+                    invoice.observaciones_afip = ''
+                    invoice.save(update_fields=[
+                        'estado_fiscal', 'cae', 'cae_vencimiento',
+                        'numero_secuencial', 'number', 'observaciones_afip',
+                    ])
+                if comprobante.sale_id:
+                    Sale.objects.filter(pk=comprobante.sale_id).update(fiscal_status='authorized')
+                reconciliados.append(comprobante.numero_completo)
+            elif res.get('outcome') == 'REJECTED_BY_ARCA':
+                if invoice:
+                    invoice.estado_fiscal = 'rechazada'
+                    invoice.observaciones_afip = res.get('error', '')
+                    invoice.save(update_fields=['estado_fiscal', 'observaciones_afip'])
+                if comprobante.sale_id:
+                    Sale.objects.filter(pk=comprobante.sale_id).update(fiscal_status='rejected')
+                reconciliados.append(comprobante.numero_completo)
+        except ComprobantePendienteException as exc:
+            # Fail-closed: dejar en PENDIENTE hasta revisión o próxima corrida
+            errores.append(f"{comprobante.numero_completo}: {exc}")
             logger.warning(
-                f"[Celery/afip] Comprobante {comprobante.numero_completo} "
-                f"marcado como RECHAZADO tras estar >10min en PENDIENTE"
+                f"[Celery/afip] Comprobante {comprobante.numero_completo} sigue PENDIENTE: {exc}"
             )
         except Exception as exc:
             errores.append(f"{comprobante.numero_completo}: {exc}")
             logger.error(
                 f"[Celery/afip] Error reconciliando {comprobante.numero_completo}: {exc}",
-                exc_info=True
+                exc_info=True,
             )
 
     resumen = {'reconciliados': reconciliados, 'errores': errores}

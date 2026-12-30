@@ -549,6 +549,9 @@ CACHE_MIDDLEWARE_KEY_PREFIX = 'bulonera_cache'
 AFIP_AMBIENTE = env('AFIP_ENVIRONMENT', default='homologacion')
 AFIP_CERT_PATH = env('AFIP_CERT_PATH', default='')
 AFIP_CERT_PASSWORD = env('AFIP_CERT_PASSWORD', default='')
+# POR QUÉ: En producción/staging se exige lock distribuido Redis fail-closed para
+# serializar la secuencia numérica ARCA entre workers Gunicorn y Celery.
+AFIP_REQUIRE_REDIS_LOCK = True
 
 # =========================================================================
 # INFORMACIÓN DE LA EMPRESA (Single Source of Truth)

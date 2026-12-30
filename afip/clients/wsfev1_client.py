@@ -39,6 +39,7 @@ import requests
 from requests.exceptions import ConnectionError, RequestException, Timeout
 
 from afip.clients.ssl_adapter import crear_session_afip
+from afip.utils.log_sanitizer import redactar_xml_arca
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,10 @@ WSFEV1_ENDPOINTS = {
 }
 
 WSFEV1_TIMEOUT_SECONDS = 60
+# POR QUÉ: Lecturas cortas (20s) y escrituras largas (60s) para que el peor caso
+# encadenado bajo el lock distribuido de 240s nunca exceda la mitad de su TTL.
+WSFEV1_READ_TIMEOUT = (10, 20)
+WSFEV1_WRITE_TIMEOUT = (10, 60)
 
 # Mapa de alícuotas IVA según ARCA
 ALICUOTAS_IVA = {
@@ -286,7 +291,7 @@ class WSFEv1Client:
         sign: str,
         cuit: str,
         generador: GeneradorSolicitudFECAE,
-        timeout: int = WSFEV1_TIMEOUT_SECONDS,
+        timeout=WSFEV1_WRITE_TIMEOUT,
         soap: Optional[str] = None,
     ) -> dict:
         """
@@ -297,15 +302,19 @@ class WSFEv1Client:
             sign:      Sign WSAA
             cuit:      CUIT de la empresa emisora (sin guiones)
             generador: Objeto GeneradorSolicitudFECAE con comprobantes cargados
-            timeout:   Timeout HTTP
+            timeout:   Timeout HTTP (segundos o tupla connect/read)
             soap:      SOAP XML preconstruido opcional
 
         Returns:
-            dict con claves: success, cae, fecha_vto_cae, motivos_obs,
-                             advertencias, respuesta_completa, error
+            dict con claves: success, outcome ('AUTHORIZED'|'REJECTED_BY_ARCA'|'UNCERTAIN'),
+                             cae, fecha_vto_cae, motivos_obs, advertencias,
+                             respuesta_completa, error
         """
         if generador.cantidad_registros == 0:
-            return self._error_result("No hay comprobantes en el generador")
+            return self._error_result(
+                "No hay comprobantes en el generador",
+                outcome='REJECTED_BY_ARCA',
+            )
 
         soap = soap or self._construir_soap_fe_cae_solicitar(token, sign, cuit, generador)
         logger.info(
@@ -313,7 +322,10 @@ class WSFEv1Client:
             f"(PtoVta={generador.punto_venta}, Tipo={generador.tipo_compr}, "
             f"N={generador.cantidad_registros})"
         )
-        logger.debug(f"[WSFEv1] SOAP Request:\n{soap}")
+        logger.debug(
+            f"[WSFEv1] SOAP Request:\n"
+            f"{redactar_xml_arca(soap, secrets=(token, sign))}"
+        )
 
         return self._enviar_soap(
             soap=soap,
@@ -357,16 +369,30 @@ class WSFEv1Client:
 </soapenv:Envelope>"""
 
     def _parsear_fe_cae_solicitar(self, response_xml: str) -> dict:
-        """Parsea la respuesta de FECAESolicitar."""
+        """
+        Parsea la respuesta de FECAESolicitar bajo contrato explícito de 3 estados.
+
+        # REGLA: Solo 'REJECTED_BY_ARCA' (XML válido con Resultado='R' sin CAE)
+        # garantiza que ARCA no consumió el número. Errores de parseo, Faults o
+        # <Err> ambiguos retornan 'UNCERTAIN' para forzar verificación posterior.
+        """
         try:
             root = ET.fromstring(response_xml)
         except ET.ParseError as exc:
-            return self._error_result(f"XML de respuesta inválido: {exc}")
+            return self._error_result(
+                f"XML de respuesta inválido: {exc}",
+                outcome='UNCERTAIN',
+                respuesta_completa=response_xml,
+            )
 
-        # Fault SOAP
+        # Fault SOAP (resultado incierto hasta verificar en ARCA)
         fault = root.find('.//faultstring')
         if fault is not None:
-            return self._error_result(f"SOAP Fault: {fault.text}")
+            return self._error_result(
+                f"SOAP Fault: {fault.text}",
+                outcome='UNCERTAIN',
+                respuesta_completa=response_xml,
+            )
 
         # Errores de autenticación / aplicación (FECAESolicitar > Errors)
         errores = []
@@ -376,11 +402,15 @@ class WSFEv1Client:
             msg  = self._text(err, 'ar:Msg', ns)
             errores.append(f"[{code}] {msg}")
         if errores:
-            return self._error_result("Error ARCA: " + " | ".join(errores))
+            return self._error_result(
+                "Error ARCA: " + " | ".join(errores),
+                outcome='UNCERTAIN',
+                respuesta_completa=response_xml,
+            )
 
         # CAE
-        cae     = self._text(root, './/ar:CAE', ns)
-        cae_vto = self._text(root, './/ar:CAEFchVto', ns)
+        cae     = (self._text(root, './/ar:CAE', ns) or '').strip()
+        cae_vto = (self._text(root, './/ar:CAEFchVto', ns) or '').strip()
 
         if not cae:
             # Puede haber observaciones de rechazo
@@ -391,12 +421,18 @@ class WSFEv1Client:
                 obs.append(f"[{code}] {msg}")
 
             resultado_elem = root.find('.//ar:Resultado', ns)
-            resultado_str = resultado_elem.text if resultado_elem is not None else '?'
+            resultado_str = (resultado_elem.text or '').strip().upper() if resultado_elem is not None else '?'
 
             error_msg = f"Resultado={resultado_str}. Observaciones: " + " | ".join(obs) if obs else (
                 f"ARCA no devolvió CAE. Resultado={resultado_str}"
             )
-            return self._error_result(error_msg, motivos_obs=obs)
+            outcome = 'REJECTED_BY_ARCA' if resultado_str == 'R' else 'UNCERTAIN'
+            return self._error_result(
+                error_msg,
+                motivos_obs=obs,
+                outcome=outcome,
+                respuesta_completa=response_xml,
+            )
 
         # Parse fecha vencimiento (formato YYYYMMDD)
         fecha_vto_cae = None
@@ -424,13 +460,184 @@ class WSFEv1Client:
             logger.warning(f"[WSFEv1] Advertencias/Eventos ARCA: {' | '.join(advertencias)}")
 
         return {
-            'success':           True,
-            'cae':               cae,
-            'fecha_vto_cae':     fecha_vto_cae,
-            'motivos_obs':       [],
-            'advertencias':      advertencias,
+            'success':            True,
+            'outcome':            'AUTHORIZED',
+            'cae':                cae,
+            'fecha_vto_cae':      fecha_vto_cae,
+            'motivos_obs':        [],
+            'advertencias':       advertencias,
             'respuesta_completa': response_xml,
-            'error':             None,
+            'error':              None,
+        }
+
+    # ------------------------------------------------------------------
+    # Operación: FECompConsultar
+    # ------------------------------------------------------------------
+
+    def fe_comp_consultar(
+        self,
+        token: str,
+        sign: str,
+        cuit: str,
+        punto_venta: int,
+        tipo_compr: int,
+        cbte_nro: int,
+        timeout=WSFEV1_READ_TIMEOUT,
+    ) -> dict:
+        """
+        Consulta un comprobante emitido en ARCA por (PtoVta, CbteTipo, CbteNro).
+
+        Esquema según afip/wsdl.xml (FECompConsultar / FeCompConsReq).
+
+        Returns:
+            dict con 'outcome' en ('AUTHORIZED', 'NOT_FOUND', 'UNCERTAIN').
+            Cuando 'outcome' == 'AUTHORIZED', incluye cae, fecha_vto_cae,
+            doc_tipo, doc_nro, imp_total, fecha_cbte y respuesta_completa.
+        """
+        soap = f"""<?xml version="1.0" encoding="UTF-8"?>
+<soapenv:Envelope
+    xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"
+    xmlns:ar="http://ar.gov.afip.dif.FEV1/">
+    <soapenv:Body>
+        <ar:FECompConsultar>
+            <ar:Auth>
+                <ar:Token>{escape(str(token))}</ar:Token>
+                <ar:Sign>{escape(str(sign))}</ar:Sign>
+                <ar:Cuit>{escape(str(cuit))}</ar:Cuit>
+            </ar:Auth>
+            <ar:FeCompConsReq>
+                <ar:CbteTipo>{int(tipo_compr)}</ar:CbteTipo>
+                <ar:CbteNro>{int(cbte_nro)}</ar:CbteNro>
+                <ar:PtoVta>{int(punto_venta)}</ar:PtoVta>
+            </ar:FeCompConsReq>
+        </ar:FECompConsultar>
+    </soapenv:Body>
+</soapenv:Envelope>"""
+
+        logger.info(
+            f"[WSFEv1] FECompConsultar → PtoVta={punto_venta}, "
+            f"Tipo={tipo_compr}, Nro={cbte_nro}"
+        )
+        logger.debug(
+            f"[WSFEv1] FECompConsultar SOAP:\n"
+            f"{redactar_xml_arca(soap, secrets=(token, sign))}"
+        )
+
+        return self._enviar_soap(
+            soap=soap,
+            soap_action='FECompConsultar',
+            parser=self._parsear_fe_comp_consultar,
+            timeout=timeout,
+        )
+
+    def _parsear_fe_comp_consultar(self, response_xml: str) -> dict:
+        """Parsea la respuesta de FECompConsultar (código 602 = NOT_FOUND)."""
+        try:
+            root = ET.fromstring(response_xml)
+        except ET.ParseError as exc:
+            return self._error_result(
+                f"XML de respuesta inválido en FECompConsultar: {exc}",
+                outcome='UNCERTAIN',
+                respuesta_completa=response_xml,
+            )
+
+        fault = root.find('.//faultstring')
+        if fault is not None:
+            return self._error_result(
+                f"SOAP Fault en FECompConsultar: {fault.text}",
+                outcome='UNCERTAIN',
+                respuesta_completa=response_xml,
+            )
+
+        ns = {'ar': 'http://ar.gov.afip.dif.FEV1/'}
+        errores = []
+        not_found_602 = False
+        for err in root.findall('.//ar:Err', ns):
+            code = (self._text(err, 'ar:Code', ns) or '').strip()
+            msg  = (self._text(err, 'ar:Msg', ns) or '').strip()
+            if code == '602':
+                not_found_602 = True
+            errores.append(f"[{code}] {msg}")
+
+        if not_found_602:
+            return {
+                'success':            False,
+                'outcome':            'NOT_FOUND',
+                'cae':                None,
+                'fecha_vto_cae':      None,
+                'motivos_obs':        errores,
+                'advertencias':       [],
+                'respuesta_completa': response_xml,
+                'error':              "Comprobante no encontrado en ARCA: " + " | ".join(errores),
+            }
+
+        if errores:
+            return self._error_result(
+                "Error ARCA en FECompConsultar: " + " | ".join(errores),
+                outcome='UNCERTAIN',
+                respuesta_completa=response_xml,
+            )
+
+        result_get = root.find('.//ar:ResultGet', ns)
+        if result_get is None:
+            return self._error_result(
+                "Respuesta FECompConsultar sin ResultGet",
+                outcome='UNCERTAIN',
+                respuesta_completa=response_xml,
+            )
+
+        resultado_str = (self._text(result_get, 'ar:Resultado', ns) or '').strip().upper()
+        cae = (self._text(result_get, 'ar:CodAutorizacion', ns) or '').strip()
+        if resultado_str != 'A' or not cae:
+            return self._error_result(
+                f"FECompConsultar sin autorización vigente (Resultado={resultado_str})",
+                outcome='UNCERTAIN',
+                respuesta_completa=response_xml,
+            )
+
+        fch_vto_raw = (self._text(result_get, 'ar:FchVto', ns) or '').strip()
+        fecha_vto_cae = None
+        if fch_vto_raw:
+            try:
+                fecha_vto_cae = datetime.strptime(fch_vto_raw, '%Y%m%d').date()
+            except ValueError:
+                logger.warning(f"[WSFEv1] No se pudo parsear FchVto: '{fch_vto_raw}'")
+
+        fch_cbte_raw = (self._text(result_get, 'ar:CbteFch', ns) or '').strip()
+        fecha_cbte = None
+        if fch_cbte_raw:
+            try:
+                fecha_cbte = datetime.strptime(fch_cbte_raw, '%Y%m%d').date()
+            except ValueError:
+                logger.warning(f"[WSFEv1] No se pudo parsear CbteFch: '{fch_cbte_raw}'")
+
+        doc_tipo_raw = self._text(result_get, 'ar:DocTipo', ns)
+        doc_nro_raw = (self._text(result_get, 'ar:DocNro', ns) or '').strip()
+        imp_total_raw = self._text(result_get, 'ar:ImpTotal', ns)
+
+        try:
+            doc_tipo = int(doc_tipo_raw) if doc_tipo_raw is not None else None
+        except (ValueError, TypeError):
+            doc_tipo = None
+
+        try:
+            imp_total = Decimal(str(imp_total_raw)) if imp_total_raw is not None else None
+        except Exception:
+            imp_total = None
+
+        return {
+            'success':            True,
+            'outcome':            'AUTHORIZED',
+            'cae':                cae,
+            'fecha_vto_cae':      fecha_vto_cae,
+            'doc_tipo':           doc_tipo,
+            'doc_nro':            doc_nro_raw,
+            'imp_total':          imp_total,
+            'fecha_cbte':         fecha_cbte,
+            'motivos_obs':        [],
+            'advertencias':       [],
+            'respuesta_completa': response_xml,
+            'error':              None,
         }
 
     # ------------------------------------------------------------------
@@ -444,7 +651,7 @@ class WSFEv1Client:
         cuit: str,
         punto_venta: int,
         tipo_compr: int,
-        timeout: int = WSFEV1_TIMEOUT_SECONDS,
+        timeout=WSFEV1_READ_TIMEOUT,
     ) -> dict:
         """
         Consulta el último número de comprobante autorizado.
@@ -513,7 +720,7 @@ class WSFEv1Client:
     # Helpers privados
     # ------------------------------------------------------------------
 
-    def _enviar_soap(self, soap: str, soap_action: str, parser, timeout: int) -> dict:
+    def _enviar_soap(self, soap: str, soap_action: str, parser, timeout) -> dict:
         """
         Envía el envelope SOAP al endpoint WSFEv1 y retorna el resultado parseado.
         """
@@ -570,13 +777,19 @@ class WSFEv1Client:
         return found.text if found is not None else None
 
     @staticmethod
-    def _error_result(msg: str, motivos_obs: list = None) -> dict:
+    def _error_result(
+        msg: str,
+        motivos_obs: list = None,
+        outcome: str = 'UNCERTAIN',
+        respuesta_completa: Optional[str] = None,
+    ) -> dict:
         return {
-            'success':           False,
-            'cae':               None,
-            'fecha_vto_cae':     None,
-            'motivos_obs':       motivos_obs or [],
-            'advertencias':      [],
-            'respuesta_completa': None,
-            'error':             msg,
+            'success':            False,
+            'outcome':            outcome,
+            'cae':                None,
+            'fecha_vto_cae':      None,
+            'motivos_obs':        motivos_obs or [],
+            'advertencias':       [],
+            'respuesta_completa': respuesta_completa,
+            'error':              msg,
         }
