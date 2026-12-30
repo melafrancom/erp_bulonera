@@ -1166,3 +1166,84 @@ class TestPhase1FiscalInvariants:
                 emitir_arca=False,
             )
 
+
+@pytest.mark.django_db
+class TestPhase2BillsIntegration:
+    """Tests de integración Fase 2 entre bills, customers (Padrón/AuditLog) y DocTipo 99."""
+
+    def test_facturar_venta_refreshes_iva_via_consultar_padron_afip_and_emits_factura_a(
+        self, arca_config, manager_user, customer_cf, product_bulon
+    ):
+        from common.constants import AuditEvent
+        from common.models import AuditLog
+        from sales.models import Sale, SaleItem
+
+        # Arrange
+        sale = Sale.objects.create(
+            number='V-P2-SYNC-1',
+            customer=customer_cf,
+            status='confirmed',
+            fiscal_status='not_required',
+            created_by=manager_user,
+            payment_method='cash',
+        )
+        SaleItem.objects.create(
+            sale=sale,
+            product=product_bulon,
+            quantity=Decimal('1.000'),
+            unit_price=Decimal('100.00'),
+            unit_cost=Decimal('50.00'),
+            tax_percentage=Decimal('21.00'),
+        )
+
+        with patch(
+            'customers.services.consultar_padron_afip',
+            return_value={'success': True, 'condicion_iva': 'RI'},
+        ) as mock_padron, patch('afip.tasks.emitir_comprobante_async.delay'):
+            # Act
+            res = facturar_venta(sale=sale, user=manager_user, async_emission=True)
+
+        # Assert
+        mock_padron.assert_called_once_with('20333333334')
+        inv = Invoice.objects.get(pk=res['invoice_id'])
+        assert inv.tipo_comprobante == 1
+        assert inv.comprobante_arca.tipo_compr == 1
+        assert AuditLog.objects.filter(
+            event_type=AuditEvent.CLIENTE_UPDATED,
+            object_id=str(customer_cf.pk),
+            user=None,
+        ).exists()
+
+    def test_crear_factura_directa_walkin_cf_without_cuit_produces_valid_doc_tipo_99(
+        self, arca_config, manager_user, product_bulon
+    ):
+        from bills.services import crear_factura_directa
+
+        # Act
+        res = crear_factura_directa(
+            data={
+                'customer_id': None,
+                'customer_cuit': '',
+                'customer_name': 'Consumidor Final',
+                'customer_tax_condition': 'CF',
+                'payment_method': 'cash',
+                'is_paid': False,
+                'items': [
+                    {
+                        'product_code': product_bulon.code,
+                        'quantity': 1,
+                        'unit_price': '100.00',
+                    }
+                ],
+            },
+            user=manager_user,
+            emitir_arca=False,
+        )
+
+        # Assert
+        inv = Invoice.objects.get(pk=res['invoice_id'])
+        comp = inv.comprobante_arca
+        assert comp.doc_cliente_tipo == 99
+        assert comp.doc_cliente == '0'
+        comp.full_clean()
+
