@@ -405,3 +405,55 @@ def reconciliar_comprobantes_pendientes() -> dict:
     resumen = {'reconciliados': reconciliados, 'errores': errores}
     logger.info(f"[Celery/afip] Reconciliación completada: {resumen}")
     return resumen
+
+
+@shared_task(
+    name='afip.verificar_certificados_arca',
+    queue='afip',
+    time_limit=60,
+)
+def verificar_certificados_arca_task(dias_alerta: int = 30) -> dict:
+    """
+    Tarea diaria (Celery Beat) que monitorea la vigencia de certificados X.509 ARCA.
+
+    Qué: Ejecuta `verificar_certificados_arca` y envía correo a ADMINS si hay
+    certificados próximos a vencer o errores de verificación.
+    Por qué: Evita interrupciones silenciosas de facturación por vencimiento del `.pem`.
+    """
+    from django.core.mail import mail_admins
+    from afip.services.certificado_service import verificar_certificados_arca
+
+    resultado = verificar_certificados_arca(dias_alerta=dias_alerta)
+    por_vencer = resultado['por_vencer']
+    errores = resultado['errores']
+
+    if por_vencer or errores:
+        lines = [
+            f"Se detectaron {len(por_vencer)} certificado(s) próximos a vencer "
+            f"y {len(errores)} error(es) de verificación ARCA.\n",
+        ]
+        for item in por_vencer:
+            lines.append(
+                f"• [POR VENCER] CUIT {item['cuit']} ({item['ambiente']}): "
+                f"vence el {item['fecha_str']} ({item['dias_restantes']} días)"
+            )
+        for item in errores:
+            lines.append(
+                f"• [ERROR] CUIT {item['cuit']} ({item['ambiente']}): {item['error']}"
+            )
+
+        subject = "⚠️ ALERTA ARCA: Revisión de Certificados X.509"
+        mail_admins(subject=subject, message='\n'.join(lines), fail_silently=True)
+        logger.warning(
+            "[Celery/afip] Alerta de certificados enviada a admins "
+            "(por_vencer=%d, errores=%d)",
+            len(por_vencer),
+            len(errores),
+        )
+    else:
+        logger.info(
+            "[Celery/afip] Verificación de certificados OK (%d activo(s))",
+            len(resultado['ok']),
+        )
+
+    return resultado

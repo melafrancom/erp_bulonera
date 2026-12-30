@@ -1,6 +1,7 @@
 """Tests de tareas Celery para afip (1.3a/1.3b: UNCERTAIN, MaxRetries y reconciliador)."""
 
-from datetime import date, timedelta
+import subprocess
+from datetime import date, datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -8,8 +9,12 @@ import pytest
 from celery.exceptions import MaxRetriesExceededError
 from django.utils import timezone
 
-from afip.models import Comprobante
-from afip.tasks import emitir_comprobante_async, reconciliar_comprobantes_pendientes
+from afip.models import Comprobante, ConfiguracionARCA
+from afip.tasks import (
+    emitir_comprobante_async,
+    reconciliar_comprobantes_pendientes,
+    verificar_certificados_arca_task,
+)
 from afip.utils.exceptions import ComprobantePendienteException
 from bills.models import Invoice
 from sales.models import Sale
@@ -176,3 +181,79 @@ class TestAFIPCeleryTasks:
         assert comp_unc.estado == 'PENDIENTE'
         assert comp_unc.numero == 21
         assert len(resumen['errores']) == 1
+
+
+@pytest.mark.django_db
+class TestVerificarCertificadosTask:
+    def test_verificar_certificados_task_emails_admins_on_expiring_or_error(
+        self, arca_config, tmp_path
+    ):
+        # Arrange: 1 cert por vencer y 1 faltante
+        expiring_cert = tmp_path / 'expiring.pem'
+        expiring_cert.write_text('dummy-pem')
+        arca_config.ruta_certificado = str(expiring_cert)
+        arca_config.save(update_fields=['ruta_certificado'])
+
+        missing = ConfiguracionARCA.objects.create(
+            empresa_cuit='30707680098',
+            razon_social='Empresa Faltante SA',
+            email_contacto='faltante@example.com',
+            ambiente='homologacion',
+            punto_venta=2,
+            activo=True,
+            ruta_certificado=str(tmp_path / 'missing.pem'),
+        )
+        soon = datetime.now(dt_timezone.utc) + timedelta(days=5)
+        months = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
+        not_after = f"{months[soon.month - 1]} {soon.day:2d} {soon:%H:%M:%S %Y} GMT"
+
+        with patch('afip.services.certificado_service.subprocess.run') as mock_run, \
+             patch('django.core.mail.mail_admins') as mock_mail:
+            mock_run.return_value = subprocess.CompletedProcess(
+                args=['openssl'],
+                returncode=0,
+                stdout=f"notAfter={not_after}\n",
+                stderr='',
+            )
+
+            # Act
+            res = verificar_certificados_arca_task()
+
+        # Assert
+        assert len(res['por_vencer']) == 1
+        assert len(res['errores']) == 1
+        assert mock_mail.call_count == 1
+        message = mock_mail.call_args.kwargs['message']
+        assert arca_config.empresa_cuit in message
+        assert missing.empresa_cuit in message
+
+    def test_verificar_certificados_task_sends_no_mail_when_all_certs_healthy(
+        self, arca_config, tmp_path
+    ):
+        # Arrange
+        healthy_cert = tmp_path / 'healthy.pem'
+        healthy_cert.write_text('dummy-pem')
+        arca_config.ruta_certificado = str(healthy_cert)
+        arca_config.save(update_fields=['ruta_certificado'])
+
+        far = datetime.now(dt_timezone.utc) + timedelta(days=90)
+        months = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
+        not_after = f"{months[far.month - 1]} {far.day:2d} {far:%H:%M:%S %Y} GMT"
+
+        with patch('afip.services.certificado_service.subprocess.run') as mock_run, \
+             patch('django.core.mail.mail_admins') as mock_mail:
+            mock_run.return_value = subprocess.CompletedProcess(
+                args=['openssl'],
+                returncode=0,
+                stdout=f"notAfter={not_after}\n",
+                stderr='',
+            )
+
+            # Act
+            res = verificar_certificados_arca_task()
+
+        # Assert
+        assert len(res['ok']) == 1
+        assert res['por_vencer'] == []
+        assert res['errores'] == []
+        mock_mail.assert_not_called()

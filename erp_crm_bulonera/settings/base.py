@@ -490,6 +490,11 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'afip.reconciliar_comprobantes_pendientes',
         'schedule': crontab(minute='*/15'),
     },
+    # Verifica vencimiento de certificados X.509 ARCA — diaria a las 06:00 AM
+    'afip-verificar-certificados': {
+        'task': 'afip.verificar_certificados_arca',
+        'schedule': crontab(hour=6, minute=0),
+    },
     # Regenera snapshots financieros diariamente a las 02:00 AM
     'regenerar-snapshots-financieros': {
         'task': 'reports.tasks.regenerate_financial_snapshots',

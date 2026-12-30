@@ -32,11 +32,11 @@ Encapsula la integración SOAP de bajo nivel con **AFIP / ARCA**: autenticación
   * [`erp_crm_bulonera`](../erp_crm_bulonera/README.md): rutas, `CELERY_TASK_ROUTES` (`afip.tasks.*` → cola `afip`) y `CELERY_BEAT_SCHEDULE`.
 
 ## 🛠️ Modelos Clave (`models.py`) y Admin (`admin.py`)
-Los cinco modelos heredan directamente de `models.Model` (no de `common.BaseModel`) por su rol de infraestructura fiscal. Migraciones: `0001_initial`..`0004_alter_comprobrenglon_precio_unitario`.
+Los cinco modelos heredan directamente de `models.Model` (no de `common.BaseModel`) por su rol de infraestructura fiscal. Migraciones: `0001_initial`..`0006_alter_comprobante_doc_cliente_tipo`.
 
-* **`TipoComprob` / `TipoDocumento`** (`IntEnum`): comprobantes `1/2/3/6/7/8/81/82/83`; documentos `80=CUIT`, `86=CUIL`, `96=DNI`.
+* **`TipoComprob` / `TipoDocumento`** (`IntEnum`): comprobantes `1/2/3/6/7/8/81/82/83`; documentos `80=CUIT`, `86=CUIL`, `96=DNI`, `99=SIN_IDENTIFICAR`.
 * **`ConfiguracionARCA`**: PK `empresa_cuit`, `ambiente` (`homologacion`|`produccion`), `ruta_certificado`, `password_certificado`, `razon_social`, `email_contacto`, `punto_venta`, `activo`.
-* **`WSAAToken`**: único por `(cuit, servicio, ambiente)`; `servicio` (`max_length=50`, migración `0003`: `wsfe|wsfe_v2|ws_sr_constancia_inscripcion`). Métodos: `esta_vigente()` (margen 5 min), `tiempo_restante()`, `obtener_token_vigente()`, `obtener_o_generar()`, `guardar_token()`.
+* **`WSAAToken`**: único por `(cuit, servicio, ambiente)`; `servicio` (`max_length=50`, migración `0003`: `wsfe|wsfe_v2|ws_sr_constancia_inscripcion`). Métodos: `esta_vigente()` (margen 5 min), `tiempo_restante()`, `obtener_token_vigente()`, `guardar_token()`.
 * **`Comprobante`**: `empresa_cuit`, `sale` FK, `tipo_compr`, `punto_venta`, `numero`, `fecha_compr`, `cbte_asoc_*`, `fecha_vto_pago`, `doc_cliente_*`, `razon_social_cliente`, `condicion_iva_receptor` (RG 5616), montos, `cae`, `fecha_vto_cae`, `estado` (`BORRADOR|PENDIENTE|AUTORIZADO|RECHAZADO`), `respuesta_arca_json`, `error_msg`, `usuario_creacion`. Métodos: `puede_emitirse()`, `marcar_como_enviado()`, `marcar_como_autorizado()`, `marcar_como_rechazado()`.
 * **`ComprobRenglon`**: `precio_unitario` (16,6 dec., migración `0004`), `calcular_iva()`.
 * **`LogARCA`**: append-only (`WSAA_LOGIN|WSAA_ERROR|FE_AUTORIZAR|FE_ERROR|FE_CONSULTAR`), `request_xml`, `response_xml`, `response_code`, `error`, FK `comprobante`.
@@ -49,9 +49,10 @@ Los cinco modelos heredan directamente de `models.Model` (no de `common.BaseMode
 * `WSPadronClient.get_persona(...)` (`clients/ws_padron_client.py`): operación SOAP `getPersona_v2` en Padrón A5; mapea impuestos `AC`/`ACTIVO` a `RI`/`MONO`/`EX`/`CF`.
 * `FacturacionService(empresa_cuit)` (`services/facturacion_service.py`): `obtener_token_acceso`, `emitir_comprobante` (`REINTENTOS_MAX=3`, backoff `2**intento`, `cache.lock` `timeout=90` con fallback `nullcontext`, `numero` en memoria hasta obtener CAE) y `consultar_ultimo_numero`; registra `LogARCA`.
 * `consultar_padron_afip(cuit, ambiente=None)` (`services/padron_service.py`): resuelve `ConfiguracionARCA` activa, token WSAA separado (`ws_sr_constancia_inscripcion`) y `WSPadronClient.get_persona`.
+* `verificar_certificados_arca(dias_alerta=30)` (`services/certificado_service.py`): verifica `notAfter` en UTC vía OpenSSL para todas las `ConfiguracionARCA` activas (compartido por `afip_renovar_certificado` y Celery Beat).
 * `utils/`: `exceptions.py` (`ARCAException`, `WSAAException`, `WSFEException`, `CertificadoInvalidoException`, `ComprobanteDuplicadoException`, `ComprobantePendienteException`, `ConfiguracionARCAFaltanteException`); `fiscal_utils.py` (`determinar_tipo_comprobante`, `mapear_alicuota_iva`, `mapear_tipo_documento`, `determinar_concepto`); `validators.py` (`validar_cuit`, `validar_numero_comprobante`, `validar_documento_cliente`, `validar_email`, `validar_montos`).
 * `sync_comprobante_estado` (`signals.py`, `post_save` en `Comprobante` vía `AfipConfig.ready()`): propaga `AUTORIZADO`/`RECHAZADO` a `bills.Invoice` y `sales.Sale.fiscal_status`; ante rechazos dispara `NotificationService.notify_afip_error`.
-* `tasks.py` (cola Celery **`afip`**): `emitir_comprobante_async` (`afip.emitir_comprobante`, `max_retries=3`, `BACKOFF_CELERY=60`), `renovar_tokens_expirados` (Beat 30 min, ventana `<= 2h`), `consultar_ultimo_numero_async` (`afip.consultar_ultimo_numero`) y `reconciliar_comprobantes_pendientes` (Beat 15 min, marca `PENDIENTE > 10 min` como `RECHAZADO` localmente).
+* `tasks.py` (cola Celery **`afip`**): `emitir_comprobante_async` (`afip.emitir_comprobante`, `max_retries=3`, `BACKOFF_CELERY=60`), `renovar_tokens_expirados` (Beat 30 min, ventana `<= 2h`), `consultar_ultimo_numero_async` (`afip.consultar_ultimo_numero`), `reconciliar_comprobantes_pendientes` (Beat 15 min) y `verificar_certificados_arca_task` (`afip.verificar_certificados_arca`, Beat diaria `06:00`, alerta `mail_admins`).
 
 ## 🌐 Vistas y APIs
 ### REST API (`api/urls/urls.py`, `app_name='afip_api'`)
