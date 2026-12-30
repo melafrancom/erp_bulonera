@@ -32,10 +32,11 @@ class TipoDocumento(IntEnum):
     CUIT = 80
     CUIL = 86
     DNI = 96
+    SIN_IDENTIFICAR = 99
     
     @classmethod
     def choices(cls):
-        return [(e.value, e.name) for e in cls]
+        return [(e.value, e.name.replace('_', ' ')) for e in cls]
 
 # ============================================================================
 # TOKENS Y AUTENTICACIÓN
@@ -103,36 +104,6 @@ class WSAAToken(models.Model):
             pass
         return None
     
-    @classmethod
-    def obtener_o_generar(cls, cuit, servicio, ambiente, client):
-        """Obtiene token vigente o genera uno nuevo."""
-        # Intenta obtener del cache
-        try:
-            token_obj = cls.objects.get(
-                cuit=cuit,
-                servicio=servicio,
-                ambiente=ambiente
-            )
-            if token_obj.esta_vigente():
-                return token_obj
-        except cls.DoesNotExist:
-            pass
-        
-        # Genera uno nuevo
-        resultado = client.obtener_ticket_acceso(servicio)
-        if not resultado['success']:
-            raise Exception(f"Error WSAA: {resultado['error']}")
-        
-        token_obj = cls.objects.create(
-            cuit=cuit,
-            servicio=servicio,
-            ambiente=ambiente,
-            token=resultado['token'],
-            sign=resultado['sign'],
-            expira_en=resultado['expiration']
-        )
-        
-        return token_obj
     @classmethod
     def guardar_token(cls, cuit, servicio, ambiente, token, sign, expira_en):
         """
